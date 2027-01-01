@@ -1917,6 +1917,8 @@ def add_on_node(args):
             body["gateway"] = args.gateway
     else:
         body = dict(common, kind="home", way="media", preset=args.preset or "minimal", target=args.target or "", **apps)
+    if body["way"] in ("media", "image", "elsewhere") and not args.auto_data_disk:
+        body["auto_data_disk"] = False
     body = {k: v for k, v in body.items() if v != ""}
     return add_machine_there(args, body, take_over)
 
@@ -2005,7 +2007,7 @@ def _cmd_add(args):
                                          take_over.split("@", 1)[1] if take_over else args.address or "", args.name or "",
                                          systems.for_add("takeover").NAME if take_over else args.target or "", args.gateway or "",
                                          modules=[m for m in args.modules.split(",") if m] if args.modules is not None else None,
-                                         as_is=bool(take_over), arch=args.arch or "", board=args.board or "",
+                                         auto_data_disk=args.auto_data_disk, as_is=bool(take_over), arch=args.arch or "", board=args.board or "",
                                          accept_plain=bool(getattr(args, "accept_plain_disk", False)),
                                          builder=getattr(args, "builder", None) or "", dns=getattr(args, "dns", None) or "")
         util.say("added %s as a node to %s" % (name, args.fleet))
@@ -2022,7 +2024,8 @@ def _cmd_add(args):
     name = args.name or setupmod.free_name(args.role, taken)
     # (its one disk, as the first run writes it: without, `build`, which is the next step, makes no install media)
     disk = [] if systems.get(args.target).MEDIA in ("board", "live") else ["    disk: auto"]
-    setupmod.add_host(args.fleet, name, args.role, args.preset or "", args.target or "", args.address or "", more=disk)
+    setupmod.add_host(args.fleet, name, args.role, args.preset or "", args.target or "", args.address or "", more=disk,
+                      auto_data_disk=args.auto_data_disk)
     util.say("added %s as a %s to %s" % (name, args.role, args.fleet))
     fname = os.path.basename(args.fleet)
     if args.role == "master" and off:   # a network without a master gets one: its machines go onto the VPN
@@ -3315,10 +3318,10 @@ def state_lock(fleet):
     return statemod.lock(_state_dir(fleet))
 
 
-def fleet_state(fleet):
+def fleet_state(fleet, strict=False):
     """What the network remembers about its machines, nothing secret (fleetstate.py): when each
     was last applied. Its keeper is the control node where there is one."""
-    return statemod.read(_state_dir(fleet))
+    return statemod.read(_state_dir(fleet), strict=strict)
 
 
 def change_state(fleet, mutate):
@@ -7233,30 +7236,53 @@ def cmd_apply(args):
             args.hosts = [h.name for h in hosts]
             fleet, roles, ms = load(args)
             hosts = fleet.select(args.hosts)
-    remembered = fleet_state(fleet)
+    media = getattr(args, "if_empty_disk", False)
+    pending = {h.name for h in hosts if not args.no_run and h.overrides.get("auto_data_disk") is True and not h.standby_of}
+    if media and (not os.environ.get("KIWI_CONTROL_JOB") or len(hosts) != 1 or not pending):
+        return
+    remembered = fleet_state(fleet, strict=True) if pending else fleet_state(fleet)
     for a, part, m in partstandby.older(fleet, remembered):
         if {a, m} & {h.name for h in hosts}:        # (it would stop the part where it runs, and start it with old data)
             raise KiwiError("%s was started on %s instead of %s, and this copy of the network does not know it yet: %s"
                             % (part, m, a, "it goes on in a few minutes" if os.environ.get("KIWI_CONTROL_HOST") else
                                "kiwi-server control pull %s" % typed_path(fleet.path) if to_control_node(fleet.dir) else
                                "kiwi-server switchover %s %s --gone --yes goes on with it" % (typed_path(fleet.path), part)))
-    check(fleet, roles, ms, hosts)
-    # what a person answered to a question of the apply before: each for its one machine, for this apply (applyask.py)
-    given = applyask.of_options(getattr(args, "without_backup", None), getattr(args, "data_from", None))
-    # (those that were named: a standby master comes along with its master and has the same apps)
-    given = applyask.shared_out(given, {h.name: h.modules for h in hosts if h.name in (args.hosts or [])} or {h.name: h.modules for h in hosts})
-    if given and args.no_run:
-        raise KiwiError("--without-backup and --data-from are for an apply that runs now: leave out --no-run")
+    # The first SSH call can be the disk check. Keep the key it saw for the role.
+    new_key = getattr(args, "new_host_key", False) and args.ssh
+
+    def apply_target(h):
+        nonlocal new_key
+        if new_key and not reinstallmod.record(h):  # after an install that proved its key, that one stays
+            adoptmod.forget_host_key(args.ssh)
+            new_key = False
+        return remote.reach(h, args.ssh)
+
+    if not pending:
+        check(fleet, roles, ms, hosts)
     failed = []
     for h in list(hosts):
         try:
             proven_first(args, h)
+            if h.name in pending:
+                fresh = not moving and not getattr(args, "as", None) and h.role in roles and roles[h.role].stack
+                if not auto_data_disk(h, apply_target, remembered, fresh, media) and media:
+                    return
         except (KiwiError, OSError) as e:
             if len(hosts) == 1:
                 raise
             failed.append(h.name)
             util.error(e, h.name + ": ")
             hosts = [x for x in hosts if x is not h]
+    if pending:
+        fleet, roles, ms = load(args)
+        hosts = fleet.select([h.name for h in hosts]) if hosts else []
+        check(fleet, roles, ms, hosts)
+    # what a person answered to a question of the apply before: each for its one machine, for this apply (applyask.py)
+    given = applyask.of_options(getattr(args, "without_backup", None), getattr(args, "data_from", None))
+    # (those that were named: a standby master comes along with its master and has the same apps)
+    given = applyask.shared_out(given, {h.name: h.modules for h in hosts if h.name in (args.hosts or [])} or {h.name: h.modules for h in hosts})
+    if given and args.no_run:
+        raise KiwiError("--without-backup and --data-from are for an apply that runs now: leave out --no-run")
     if not args.no_run:
         own_keys_again(args, fleet, hosts, roles, ms)
     newer_secrets(args, fleet, hosts)
@@ -7383,10 +7409,7 @@ def cmd_apply(args):
         from . import rings as ringsmod
         pending = after_boot and renewmod.record(fleet_state(fleet), h.name).get("images_left")
         update = r.updating or h.name in catch_up or pending
-        # installed anew: the key it showed before is not its key. (After an install that proved its key, that one stays: proven_first)
-        if getattr(args, "new_host_key", False) and args.ssh and not reinstallmod.record(h):
-            adoptmod.forget_host_key(args.ssh)
-        tgt = remote.reach(h, args.ssh)
+        tgt = apply_target(h)
         from . import connect as connectmod
         if not args.ssh and tgt == remote.target(h) and not connectmod.resolves(h.hostname, 5):
             if getattr(tgt, "why", ""):
@@ -14397,6 +14420,117 @@ def save_ai_model(fleet, h, values):
         "" if os.environ.get("KIWI_CONTROL_HOST") or to_control_node(fleet.dir) else " (apply it)"))
 
 
+def disk_rows(tgt, new=None):
+    """Use for data reads every disk. At the first apply we only read candidates, largest first."""
+    from . import datadisk
+    look = "" if new else datadisk.LOOK_SH + (
+        'for d in $(lsblk -dnpo NAME -e 1,2,7,11 2>/dev/null); do echo "signs $d $(kiwi_look "$d")"; done;')
+    # its filesystems, then its whole disks with what is on each (as its status report has them: facts.disks_of)
+    guard = datadisk.app_check(new) if new else ""
+    out, _mark, whole = remote.run(tgt, guard + "lsblk -P -o NAME,SIZE,TYPE,FSTYPE,LABEL,UUID,MOUNTPOINT -e 7,11; echo %s; %s 2>/dev/null; "
+                                   "for p in /dev/disk/by-path/*; do [ -e \"$p\" ] && echo \"bypath ${p##*/} $(readlink -f \"$p\")\"; "
+                                   "done 2>/dev/null; %s; %s true"
+                                   % (DRIVES_MARK, facts.DRIVES_LSBLK, facts.DRIVES_BYID % "echo byid", look),
+                                   timeout=30 if new else None).decode().partition(DRIVES_MARK)
+    if new and out.strip() == "kiwi-occupied":
+        return [], None
+    rows = [dict(re.findall(r'(\w+)="([^"]*)"', line)) for line in out.splitlines() if line.strip()]
+    # The installer may name a system disk by a different link than the one facts.by_id prefers.
+    reserved = set()
+    if new:
+        own = installmod.disks(new)
+        reserved = {own["disk"], own["scratch"], *own["mirror"], *own["erase"]}
+    bypath, signs, byid = {}, {}, []
+    for ln in whole.splitlines():
+        if ln.startswith(("bypath ", "byid ")) and len(ln.split()) == 3:
+            kind, link, dev = ln.split()
+            if kind == "byid":
+                byid.append((link, dev))
+            elif "-part" not in link:
+                bypath.setdefault(dev, link)
+            if "/dev/disk/by-%s/%s" % (kind[2:], link) in reserved:
+                reserved.add(dev)
+        elif ln.startswith("signs ") and len(ln.split()) > 2:
+            signs[ln.split()[1]] = " ".join(ln.split()[2:])     # (what the role's own test of an empty disk looks at)
+    drives = facts.disks_of("".join(ln for ln in whole.splitlines() if not ln.startswith(("bypath ", "signs ", "byid "))),
+                            bypath, None if new else signs, facts.by_id(byid), internal=bool(new))
+    return rows, [d for d in drives if d["path"] not in reserved]
+
+
+def first_data_disk(h, tgt):
+    from . import datadisk
+    end = time.monotonic() + 30
+    try:
+        _, drives = disk_rows(tgt, new=h)
+        if drives is None:
+            util.say("Kiwi left the disks on %s alone because its app folders may hold data." % h.name)
+            return ""
+        if not drives:
+            util.warn("Kiwi could not find any internal disks on %s." % h.name)
+        for drive in sorted(drives, key=lambda d: -d["size"]):
+            if "use" not in datadisk.ways(drive, [])[0]:
+                continue
+            left = int(end - time.monotonic())
+            if left <= 0:
+                util.warn("Kiwi ran out of time to read the disks on %s." % h.name)
+                break
+            # Apps installed from media may have started writing while we read the disk.
+            script = datadisk.sample_script(drive, left) + " || exit 1\n" + datadisk.app_check(h)
+            try:
+                result = remote.run(tgt, script, timeout=left).decode().splitlines()
+            except (KiwiError, OSError):
+                util.warn("Kiwi could not read %s in time and left it alone." % drive["name"])
+                continue
+            if "kiwi-occupied" in result:
+                util.say("Kiwi left the disks on %s alone because its app folders may hold data." % h.name)
+                return ""
+            look = datadisk.look_of(result[0] if result else "")
+            if look == (0, "") and result[1:] == ["uniform"]:
+                return datadisk.line(drive, [], "use")
+            if look is None or look == (0, ""):
+                util.warn("Kiwi could not read a uniform sample from %s and left it alone." % drive["name"])
+    except remote.Unreachable:
+        raise  # No SSH connection yet. The first apply is still to come.
+    except (KiwiError, OSError, ValueError):
+        util.warn("Kiwi could not read the disks on %s in 30 seconds and left them alone." % h.name)
+    return ""
+
+
+def auto_data_disk(h, apply_target, state, fresh, media):
+    """Consume the switch once, with the ordinary settings that check() will render."""
+    from . import datadisk
+    history = ("adopted", "lost", "backed_up") + (() if media else ("applied", "rendered"))
+    known = any(h.name in (state.get(key) or {}) for key in history)
+    moved = any(h.name in (row.get("from"), row.get("to")) for moves in (state.get("moved") or {}).values() for row in moves.values())
+    manual = "mounts" in h.overrides or "mounts" in h.fleet.defaults_raw
+    line = first_data_disk(h, apply_target(h)) if fresh and not (known or moved or manual or machtable.as_it_runs(_adopt_row(h))) else ""
+    path = os.path.realpath(h.fleet.path)
+    with config.vpn_lock(path):
+        before = util.read_text(path)
+        doc = formmod.Doc.parse(before)
+        current = doc.block(h.name)
+        if current.get("auto_data_disk") is not True:
+            return
+        if current != h.fleet.as_file["hosts"][h.name] or doc.data["defaults"] != h.fleet.defaults_raw:
+            line = ""
+        changes = {"auto_data_disk": None}
+        if line:
+            changes["mounts"] = [line]
+            changes[h.role + ".docker_dir"] = datadisk.PLACE + "/docker"
+            if "downloader" in config.configured_modules(h):
+                changes[h.role + ".downloader.download_dir"] = datadisk.PLACE + "/downloads"
+        text = before
+        for key, value in changes.items():
+            where = ["hosts", h.name] + key.split(".")
+            text = fleettext.drop(text, where) if value is None else fleettext.put(text, where, value)
+            if text is None:
+                doc.apply(h.name, changes)
+                text = doc.dump()
+                break
+        util.write_text(path, text, 0o600)
+        return bool(line)
+
+
 def cmd_disks(args):
     """The disks a machine has, as it sees them, and which of them hold data that is not
     mounted: with the line for `mounts` in the fleet file that puts it there."""
@@ -14404,26 +14538,11 @@ def cmd_disks(args):
     fleet, roles, ms = load(args)
     host = fleet.select([args.host])[0]
     tgt = remote.reach(host, args.ssh)
-    # its filesystems, then its whole disks with what is on each (as its status report has them: facts.disks_of)
-    out, _mark, whole = remote.run(tgt, "lsblk -P -o NAME,SIZE,TYPE,FSTYPE,LABEL,UUID,MOUNTPOINT -e 7,11; echo %s; %s 2>/dev/null; "
-                                   "for p in /dev/disk/by-path/*; do [ -e \"$p\" ] && echo \"bypath ${p##*/} $(readlink -f \"$p\")\"; "
-                                   "done 2>/dev/null; %s; %sfor d in $(lsblk -dnpo NAME -e 1,2,7,11 2>/dev/null); do echo \"signs $d $(kiwi_look \"$d\")\"; done; true"
-                                   % (DRIVES_MARK, facts.DRIVES_LSBLK, facts.DRIVES_BYID % "echo byid", datadisk.LOOK_SH)).decode().partition(DRIVES_MARK)
-    rows = [dict(re.findall(r'(\w+)="([^"]*)"', line)) for line in out.splitlines() if line.strip()]
+    rows, drives = disk_rows(tgt)
     plain = datadisk.why_plain(host.cfg, unlock.plain_system(host))      # why a new data disk here is not encrypted
     keyed = unlock.data_way(host)                                        # else: how its key is kept (file, tang)
     mounts = config.mounts_of(host.cfg, system_plain=unlock.plain_system(host))
     set_up = {m[0]: m[1] for m in mounts}
-    bypath, signs, byid = {}, {}, []
-    for ln in whole.splitlines():
-        if ln.startswith("bypath ") and len(ln.split()) == 3 and "-part" not in ln.split()[1]:
-            bypath.setdefault(ln.split()[2], ln.split()[1])
-        elif ln.startswith("byid ") and len(ln.split()) == 3:
-            byid.append(tuple(ln.split()[1:]))
-        elif ln.startswith("signs ") and len(ln.split()) > 2:
-            signs[ln.split()[1]] = " ".join(ln.split()[2:])     # (what the role's own test of an empty disk looks at)
-    drives = facts.disks_of("".join(ln for ln in whole.splitlines() if not ln.startswith(("bypath ", "signs ", "byid "))),
-                            bypath, signs, facts.by_id(byid))
     for d in drives:        # what Use for data… can do with each (datadisk.py), in the words every surface shows
         can, why = datadisk.ways(d, mounts)
         d.update(ways=can, why=why, title=datadisk.title(d), what=datadisk.what_is_on(d), type_name=datadisk.name_of(d),
@@ -18706,6 +18825,8 @@ def build_parser():
     s = sub("add", cmd_add); s.add_argument("fleet", metavar="network"); s.add_argument("role", choices=["master", "node", "bare", "standby"],
                                                                      help="standby: a standby master")
     s.add_argument("name", nargs="?", help="default: a free fruit (a node) or fruit dish (a master)")
+    from . import addflow
+    s.add_argument("--auto-data-disk", action=argparse.BooleanOptionalAction, default=True, help=addflow.EMPTY_DISK)
     s.add_argument("--at-boot", choices=("automatic", "planned", "on-demand"), help="At boot: when it unlocks without a person (default: the network's)")
     s.add_argument("--preset", choices=["gateway", "cloud", "minimal"], help="a node's preset: gateway (Gateway), cloud (Files and passwords), minimal (VPN only; the default)")
     s.add_argument("--os", "--target", dest="target", choices=systems.add_names(),
@@ -18849,6 +18970,7 @@ def build_parser():
     s = sub("preview", cmd_plan, aliases=["plan"]); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
     s.add_argument("--ssh", metavar="USER@ADDR", help="how to reach the one machine given, instead of admin@hostname")
     s = sub("apply", cmd_apply_or_preview); s.add_argument("fleet", metavar="network"); s.add_argument("hosts", nargs="*", metavar="machine")
+    s.add_argument("--if-empty-disk", action="store_true", help=argparse.SUPPRESS)  # first report from install media
     s.add_argument("--changed", action="store_true",
                    help="every machine with changes not applied yet (its role script is another now), besides those named")
     s.add_argument("--at-once", type=int, metavar="N",

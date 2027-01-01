@@ -71,7 +71,7 @@ def _adding(fn):
 
 @_adding
 def add_home_machine(path, preset, address="", name="", target="", gateway="", dry=False, modules=None, as_is=False,
-                     arch="", board="", accept_plain=False, builder="", dns=""):
+                     arch="", board="", accept_plain=False, builder="", dns="", auto_data_disk=False):
     """A machine on site, added to the fleet file as the first run's questions add one: its name
     (made up when none is given). `address`: its fixed address at home, with the prefix and gateway
     of the machines the file has. `gateway`: the router's address, typed by the person: needed with a
@@ -181,7 +181,8 @@ def add_home_machine(path, preset, address="", name="", target="", gateway="", d
             if server:
                 more.insert(0, "      backup: { servers: [\"https://backup.%s.%s\"], restore_test: weekly }"
                             % (server, (data.get("defaults") or {}).get("domain") or "home"))      # (under its `node:`)
-    add_host(path, name, "node", preset, system.NAME, network=not net, more=more, dry=dry, modules=modules)
+    add_host(path, name, "node", preset, system.NAME, network=not net, more=more, dry=dry, modules=modules,
+             auto_data_disk=auto_data_disk and not as_is)
     if serves and not dry:
         from . import fleettext
         text = util.read_text(path)
@@ -488,7 +489,7 @@ def master_target(provider):
 
 
 @_adding
-def add_host(path, name, role, preset="", target="", address="", network=True, more=(), dry=False, modules=None, provider=""):
+def add_host(path, name, role, preset="", target="", address="", network=True, more=(), dry=False, modules=None, provider="", auto_data_disk=False):
     """A new host block at the end of `hosts:`, written as text so the file's comments stay.
     `address`: a master's public address or name (its vpn-server.wg_host). `more`: further lines
     of its block, at four spaces. `modules`: a node's parts, written in place of its preset's. `provider`: where a master is rented."""
@@ -507,6 +508,8 @@ def add_host(path, name, role, preset="", target="", address="", network=True, m
     if not dry and name in (fleetstate.read(os.path.dirname(os.path.abspath(path))).get("erase") or {}):      # (of the one that had the name before)
         fleetstate.change(os.path.dirname(os.path.abspath(path)), lambda state: (state.get("erase") or {}).pop(name, None) and None)
     lines = ["  %s:" % name, "    role: %s" % role]
+    if auto_data_disk and role in ("node", "master"):
+        lines.append("    auto_data_disk: true")
     if target:
         lines.append("    target: %s" % target)
     if role == "master":

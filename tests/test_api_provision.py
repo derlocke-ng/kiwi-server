@@ -199,12 +199,30 @@ class TestProvisionApi(StoreBase):
         netcup = rented["ways"][0]
         self.assertEqual([(f["name"], f["type"]) for f in netcup["fields"]],
                          [("hoster", "sign-in"), ("provider_server", "server"), ("address", "text"), ("name", "text"),
-                          ("at_boot", "choice")])                       # (asked wherever a machine is added: docs/design/unlock.md)
+                          ("at_boot", "choice"), ("auto_data_disk", "check")])  # (asked wherever a machine is added: docs/design/unlock.md)
         body = self.page("/machines/add?kind=rented&way=netcup")[1]
         form = body.split("<main", 1)[1].split('<form class="adw-sheet', 1)[1].split("</form>", 1)[0]
         self.assertEqual(set(re.findall(r'\sname="([a-z_]+)"', form)) - {"csrf", "way", "then"}, {f["name"] for f in netcup["fields"]})
+        csrf = re.search(r'name="csrf" value="([^"]+)"', form).group(1)
+        self.assertEqual(self.page("/machines/add-master", dict(csrf=csrf, name="tart", address="203.0.113.1"))[0], 303)
+        self.assertNotIn("auto_data_disk", self.hosts()["tart"])
 
     # ---- adding ---------------------------------------------------------------------------------------------
+    def test_empty_disk_on_the_page_and_api(self):
+        self.network()
+        body = self.page("/machines/add?kind=home&way=media")[1]
+        self.assertIn('name="auto_data_disk" value="yes" checked', body)
+        csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+        self.assertEqual(self.page("/machines/board", dict(name="lime", csrf=csrf, board="odroidm1", plain="yes"))[0], 303)
+        self.assertNotIn("auto_data_disk", self.hosts()["lime"])
+        for name, switch in (("apple", {"auto_data_disk": "yes"}), ("pear", {})):
+            self.assertEqual(self.page("/machines/add", dict(name=name, csrf=csrf, **switch))[0], 303)
+            self.assertIs(self.hosts()[name].get("auto_data_disk", False), bool(switch))
+        for name, switch in (("papaw", {"auto_data_disk": False}), ("plum", {})):
+            status, out, _ = self.call("POST", "/api/machines/add", dict(name=name, kind="home", way="media", **switch))
+            self.assertEqual(status, 200, out)
+            self.assertIs(self.hosts()[name].get("auto_data_disk", False), not switch)
+
     def test_a_node_with_install_media(self):
         self.network()
         st, made, headers = self.call("POST", "/api/machines/add", {"kind": "home", "way": "media", "preset": "cloud",
@@ -251,6 +269,7 @@ class TestProvisionApi(StoreBase):
         st, made, _h = self.call("POST", "/api/machines/add", {"kind": "board", "way": "image", "board": "OdroidM1", "plain": True,
                                                                 "address": "192.168.1.34", "name": "medlar", "preset": "minimal"})
         self.assertEqual((st, made["name"]), (200, "medlar"), made)
+        self.assertIs(self.hosts()["medlar"]["auto_data_disk"], True)
         self.assertEqual((self.hosts()["medlar"]["target"], self.hosts()["medlar"]["armbian"]), ("armbian", {"board": "odroidm1"}))
         node = next(n for n, h in self.hosts().items() if h.get("role") == "node" and n != "medlar")
         can = {"builders": [{"value": node, "label": node, "sub": "8 GB RAM · 90 GB free"}], "unlock": "Tang on %s" % node,
@@ -265,9 +284,11 @@ class TestProvisionApi(StoreBase):
                                                                    "builder": "nobody", "name": "loquat"})
             self.assertEqual((st, list(out["wrong"])), (400, ["builder"]), out)        # not one that can
             st, made, _h = self.call("POST", "/api/machines/add", {"kind": "board", "way": "image", "board": "orangepi4-lts",
-                                                                    "address": "192.168.1.35", "name": "loquat", "preset": "minimal"})
+                                                                    "address": "192.168.1.35", "name": "loquat", "preset": "minimal",
+                                                                    "auto_data_disk": False})
         self.assertEqual((st, made["name"]), (200, "loquat"), made)
         opi = self.hosts()["loquat"]
+        self.assertNotIn("auto_data_disk", opi)
         self.assertEqual(opi["armbian"], {"board": "orangepi4-lts", "encrypt": True, "builder": node})
         self.assertEqual(opi["network"]["dns"], ["192.168.1.30"])
         self.assertNotIn("ssh", opi["unlock"])          # (Tang opens it: Boot SSH is there by itself until a start has shown that)
@@ -296,6 +317,7 @@ class TestProvisionApi(StoreBase):
             st, made, _h = self.call("POST", "/api/machines/take-in", {"address": "192.168.1.40", "code": "abcd-1234",
                                                                         "preset": "cloud", "name": "fig", "at_boot": "planned"})
         self.assertEqual(st, 200, made)
+        self.assertNotIn("auto_data_disk", self.hosts()["fig"])
         self.assertEqual(self.hosts()["fig"]["unlock"]["at_boot"], "planned")
         self.assertEqual((made["machine"], made["name"]), ("fig", "fig"))
         self.assertEqual(self.c.job(made["job"])["action"], "adopt")
@@ -350,6 +372,7 @@ class TestProvisionApi(StoreBase):
             st, out, _h = self.call("POST", "/api/machines/adopt", {"kind": "router", "address": "router.lan", "password": SECRET})
             self.assertEqual((st, list(out["wrong"])), (400, ["address"]), out)
         self.assertEqual((made["machine"], board["machine"], routed["kind"], routed["name"]), ("quince", "sloe", "device", "router"))
+        self.assertNotIn("auto_data_disk", self.hosts()["quince"])
         self.assertEqual(self.hosts()["quince"]["target"], "debian")
         self.assertEqual(self.hosts()["quince"]["quiet"], ["disk-plain"])     # ticked: its plain disk accepted, with the machine
         self.assertNotIn("quiet", self.hosts()["sloe"])
@@ -630,9 +653,10 @@ elif sys.argv[1] == "enroll":
                                                                "provider_server": 7})
         self.assertEqual((st, list(out["wrong"])), (400, ["hoster"]), out)
         st, made, _h = self.call("POST", "/api/machines/add", {"kind": "rented", "way": "netcup", "hoster": handle,
-                                                                "provider_server": 7, "name": "trifle"})
+                                                                "provider_server": 7, "name": "trifle", "auto_data_disk": False})
         self.assertEqual(st, 200, made)
         trifle = self.hosts()["trifle"]
+        self.assertNotIn("auto_data_disk", trifle)
         self.assertEqual(trifle["vps"], {"provider": "netcup", "server": 7})
         self.assertEqual(trifle["master"]["vpn-server"]["wg_host"], "203.0.113.9")
         self.assertTrue(os.path.isfile(os.path.join(self.dir, "secrets", "netcup.token")))     # sealed with the others

@@ -6416,13 +6416,14 @@ class TestSetup(Base):
                 mock.patch.object(sys, "stdin", io.StringIO("geheim\n")):
             cli.main(["add", f.path, "node", "fig", "--home", "--preset", "cloud", "--modules", "cloud,vault", "--address", "192.168.1.40",
                       "--gateway", "192.168.1.1"])
-            cli.main(["add", f.path, "node", "kiwi", "--home", "--os", "armbian", "--board", "odroidm1", "--accept-plain-disk"])
+            cli.main(["add", f.path, "node", "kiwi", "--home", "--os", "armbian", "--board", "odroidm1", "--accept-plain-disk",
+                      "--no-auto-data-disk"])
             cli.main(["add", f.path, "node", "deb", "--take-over", "root@192.168.1.41", "--password-stdin"])
             cli.main(["add", f.path, "standby", "--address", "203.0.113.8"])
         self.assertEqual(sent, [
             {"kind": "home", "way": "media", "address": "192.168.1.40", "gateway": "192.168.1.1", "name": "fig", "preset": "cloud",
              "modules": ["cloud", "vault"]},
-            {"kind": "board", "way": "image", "name": "kiwi", "board": "odroidm1", "preset": "minimal", "plain": True},
+            {"kind": "board", "way": "image", "name": "kiwi", "board": "odroidm1", "preset": "minimal", "plain": True, "auto_data_disk": False},
             {"kind": "home", "way": "debian", "address": "192.168.1.41", "name": "deb", "login": "root", "password": "geheim",
              "preset": "minimal", "plain": False},
             {"kind": "rented", "way": "standby", "address": "203.0.113.8"}])

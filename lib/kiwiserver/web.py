@@ -6114,7 +6114,8 @@ def make_app(control: Control):
     @app.post("/machines/add")
     @in_a_thread
     async def machines_add(request: Request, preset: str = Form("cloud"), address: str = Form(""), name: str = Form(""),
-                     target: str = Form(systems.DEFAULT), gateway: str = Form(""), then: str = Form("media"), at_boot: str = Form(""), csrf: str = Form("")):
+                           target: str = Form(systems.DEFAULT), gateway: str = Form(""), then: str = Form("media"),
+                           at_boot: str = Form(""), csrf: str = Form(""), auto_data_disk: bool = Form(False)):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -6122,7 +6123,7 @@ def make_app(control: Control):
         modules = ticked(await request.form())
         try:
             made = await run_in_threadpool(control.add_machine, preset, address, name, target,
-                                           user=u, gateway=gateway, modules=modules, at_boot=at_boot)
+                                           user=u, gateway=gateway, modules=modules, at_boot=at_boot, auto_data_disk=auto_data_disk)
         except KiwiError as e:
             return back_to_add(request, "home", then, e)
         return added(request, made)
@@ -6173,7 +6174,8 @@ def make_app(control: Control):
     @in_a_thread
     async def machines_board(request: Request, board: str = Form(""), preset: str = Form("cloud"), name: str = Form(""),
                              address: str = Form(""), gateway: str = Form(""), dns: str = Form(""), builder: str = Form(""),
-                             plain: str = Form(""), at_boot: str = Form(""), csrf: str = Form("")):
+                             plain: str = Form(""), at_boot: str = Form(""), csrf: str = Form(""),
+                             auto_data_disk: bool = Form(False)):
         """A board: its encrypted Armbian image built on a machine of the network (`builder`), or Armbian's own with `plain`
         (its page's next steps: VPN, image, download, set-up)."""
         u = posted(request, csrf)
@@ -6183,7 +6185,7 @@ def make_app(control: Control):
         try:
             made = await run_in_threadpool(control.add_machine, preset, address, name, systems.for_add("board").NAME, user=u, gateway=gateway,
                                            modules=modules, board=board.strip().lower(), accept_plain=bool(plain), at_boot=at_boot,
-                                           builder=builder.strip().lower(), dns=dns)
+                                           builder=builder.strip().lower(), dns=dns, auto_data_disk=auto_data_disk)
         except KiwiError as e:
             return back_to_add(request, "board", "image", e)
         return added(request, made)
@@ -6225,12 +6227,14 @@ def make_app(control: Control):
 
     @app.post("/machines/add-master")
     def machines_add_master(request: Request, address: str = Form(""), name: str = Form(""), at_boot: str = Form(""), csrf: str = Form(""),
-                            hoster: str = Form(""), provider_server: str = Form(""), way: str = Form("")):
+                            hoster: str = Form(""), provider_server: str = Form(""), way: str = Form(""),
+                            auto_data_disk: bool = Form(False)):
         u = posted(request, csrf)
         if not u:
             return login_page()
         try:
-            made, _moved, said = control.add_master(address, name, user=u, hoster=hoster, server=provider_server, way=way or providersmod.DEFAULT)
+            made, _moved, said = control.add_master(address, name, user=u, hoster=hoster, server=provider_server, way=way or providersmod.DEFAULT,
+                                                    auto_data_disk=auto_data_disk)
         except KiwiError as e:
             return back_to_add(request, "rented", way if providersmod.supports(way, "servers") else "elsewhere", e)
         return added(request, made, said, at_boot=at_boot)
@@ -6366,7 +6370,8 @@ def make_app(control: Control):
             name = ((control.job(jid) or {}).get("hosts") or [""])[0]
         elif form == "media":
             name = control.add_machine(text("preset") or "cloud", text("address"), text("name"), text("target") or systems.DEFAULT,
-                                       user=who, gateway=text("gateway"), modules=v.get("modules"), at_boot=at_boot)
+                                       user=who, gateway=text("gateway"), modules=v.get("modules"), at_boot=at_boot,
+                                       auto_data_disk=v["auto_data_disk"])
         elif form == "debian":
             name, jid = control.adopt_debian(text("address"), text("login") or "root", str(v.get("password") or ""),
                                              text("preset") or "cloud", text("name"), user=who, gateway=text("gateway"),
@@ -6376,14 +6381,14 @@ def make_app(control: Control):
             name = control.add_bare(text("name"), text("target") or systems.DEFAULT, user=who)
         elif form == "master":
             name, _moved, _said = control.add_master(text("address"), text("name"), user=who, hoster=text("hoster"),
-                                                     server=text("provider_server"), way=way)
+                                                     server=text("provider_server"), way=way, auto_data_disk=v["auto_data_disk"])
         elif form == "standby":
             name = control.add_standby(text("address"), text("name"), user=who)
         elif form == "board":
             name = control.add_machine(text("preset") or "cloud", text("address"), text("name"), systems.for_add("board").NAME, user=who,
                                        gateway=text("gateway"), modules=v.get("modules"), board=text("board").lower(),
                                        accept_plain=v.get("plain") is True, at_boot=at_boot, builder=text("builder").lower(),
-                                       dns=text("dns"))
+                                       dns=text("dns"), auto_data_disk=v["auto_data_disk"])
         elif form == "router":
             name, jid = control.router_apply(text("name") or "router", text("address"), str(v.get("password") or ""),
                                              full=text("full") == "yes", user=who)

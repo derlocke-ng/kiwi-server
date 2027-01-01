@@ -1422,7 +1422,7 @@ esac
         self.w("bin/systemctl", "exit 0\n", 0o755)
         self.run_agent()
         self.assertEqual(json.loads(self.read("sys/kiwi-killswitch/network.json")), policy)
-        self.assertEqual(oct(os.stat(os.path.join(self.t, "sys", "kiwi-killswitch", "network.json")).st_mode & 0o777), "0o644")
+        self.assertEqual(oct(os.stat(os.path.join(self.t, "sys", "kiwi-killswitch", "network.json")).st_mode & 0o777), "0o600")
         nm = self.read("nm")
         self.assertIn("connection modify kiwi-home ipv4.never-default yes ipv4.dns-search ~.,~home ipv4.dns-priority -50 "
                       "ipv6.method disabled ipv6.never-default no ipv6.routes  ipv6.routing-rules  wireguard.fwmark 51820 wireguard.listen-port 0 connection.autoconnect yes", nm)

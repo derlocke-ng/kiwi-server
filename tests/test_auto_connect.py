@@ -748,7 +748,7 @@ class TestTheAgent(Harness):
         self.apply()
         v2 = json.loads(base64.b64decode(lines_of(self.body, "killswitch")[0]))
         self.assertEqual(self.policy(), v2)
-        self.assertEqual(oct(os.stat(os.path.join(self.t, "sys/kiwi-killswitch/network.json")).st_mode & 0o777), "0o644")
+        self.assertEqual(oct(os.stat(os.path.join(self.t, "sys/kiwi-killswitch/network.json")).st_mode & 0o777), "0o600")
         for conn, mesh in (("kiwi-home", "10.10.0.0/16"), ("kiwi-home-b", "10.11.0.0/16")):
             conf = self.read("imported." + conn)
             self.assertRegex(conf, r"AllowedIPs = %s, 0\.0\.0\.0/0" % mesh)           # its range, and the Internet if it is the exit
@@ -962,6 +962,10 @@ class TestTheAgent(Harness):
         self.look(1000)
         after = os.stat(path)
         self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns))
+        os.chmod(path, 0o644)                                                   # an agent's before 77: for root alone now, and no word of it
+        self.apply()
+        self.assertEqual((oct(os.stat(path).st_mode & 0o777), self.read("sys/kiwi-killswitch/network.json")), ("0o600", want))
+        self.assertNotIn("was not as this agent wrote it", self.read("logged"))
         other = json.dumps(dict(json.loads(want), default="off", locked=False, modes=["off"])) + "\n"
         self.w("sys/kiwi-killswitch/network.json", other)                       # another valid one in its place
         self.apply()                                                            # the minute's report

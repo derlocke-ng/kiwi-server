@@ -1379,7 +1379,7 @@ machine agent 44 this service did not run with Auto-connect off.
 - **The kill switch's file.** The agent writes `/etc/kiwi-killswitch/network.json` in version 2
   (kiwi-killswitch's
   [A network with several masters](https://github.com/derlocke-ng/kiwi-killswitch/blob/main/docs/network-masters.md)),
-  which names every master. Machine agent 55 or later needs kiwi-killswitch 0.7.0 or later, and reads the version from the kill switch's status (`version`). With an older one the agent
+  which names every master, and which only root can read. Machine agent 55 or later needs kiwi-killswitch 0.7.0 or later, and reads the version from the kill switch's status (`version`). With an older one the agent
   writes the same file, says so in its journal and on the desktop's page (*Kill switch*: too
   old). The kill switch keeps the mode a person picked
   for as long as the file exists, so the agent replaces the file and never removes it while the

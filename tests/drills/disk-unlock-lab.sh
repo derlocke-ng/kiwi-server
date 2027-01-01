@@ -19,7 +19,11 @@
 #                                            control node on PREFIX-ctl (SUBNET.40) that runs this checkout; then these steps, on its page:
 #                                            (`image` puts a later checkout on it) agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_off tang_lost data_new data_cut add_page pc_up lookup pc_older pc_cut pc_old_away pc_unbound_cut pc_bound_cut pc_unbind
 #   LONE=1 tests/drills/disk-unlock-lab.sh lone media_disk down     the control node alone; a machine added on its page and installed from
-#                                            its media, with an empty second disk (Use empty disk): two VMs, 2 and 3 GB, about 40 minutes
+#                                            its media, with an empty second disk (Use empty disk): two VMs, 2 and 3 GB, about 25 minutes
+#   LONE=1 ... media_keep, then media_again media_busy media_noted media_no_ssh     the same machine's first contact as often as wanted, about 7
+#                                            minutes each: both VMs are kept right after the install. As it is; while another job has the control
+#                                            node; after the status check noted the machine; without SSH to it. media_code: this checkout's code on
+#                                            the kept control node. (PREFIX-kiwi is removed after `lone`: nothing here needs it then)
 #   ONE_TANG=1 tests/drills/disk-unlock-lab.sh up      without PREFIX-tang2 (enough for the step `groups`)
 #   tests/drills/disk-unlock-lab.sh down     the VMs, their disks, the network and the network's folder gone
 #   tests/drills/disk-unlock-lab.sh kiwi ARGS...   kiwi-server from this checkout on the lab's network

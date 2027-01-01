@@ -30,7 +30,7 @@ import tarfile
 import threading
 import urllib.parse
 
-from . import fleetstate, remote, store as storemod, storeopen, util
+from . import fleetstate, mediaexpiry, remote, store as storemod, storeopen, util
 from .util import KiwiError
 
 PLAIN = ("fleet.yaml", "federation.yaml")                    # encrypted on the way: <name>.age on the node
@@ -1070,8 +1070,11 @@ def desktop_remove_api(fleet_dir, name, key=None):
 def accounts_connect_api(fleet_dir, body, key=None):
     api, _key = api_for(fleet_dir, key, timeout=180)
     status, out = api.call("POST", "/api/accounts", body)
-    if status != 200 or out.get("done") != body["op"]:
-        raise KiwiError(out.get("error") or "The control node could not connect the app.")
+    link = body["op"] in ("link", "public-link")
+    shown = out.get("shown")
+    if status != 200 or out.get("done") != body["op"] or (link and (not isinstance(shown, dict) or not shown.get("value"))):
+        why = "The reset link could not be made." if link else "The control node could not connect the app."
+        raise KiwiError(out.get("error") or why)
     return out
 
 
@@ -2668,6 +2671,7 @@ def media_api(fleet_dir, fleet_name, host, folder, key=None):
         if size and got * 10 // size > said[0]:
             said[0] = got * 10 // size
             util.say("%s: fetched %d of %d MB" % (host, got >> 20, size >> 20))
+    keep = mediaexpiry.setting(os.path.join(fleet_dir, fleet_name))
     image = dest.endswith((".img", ".img.xz"))
     sha = info.get("build_sha256")
     if image and (not sha or info.get("sha256") != sha):
@@ -2695,16 +2699,18 @@ def media_api(fleet_dir, fleet_name, host, folder, key=None):
                     install.keep(dest, rec)
                     if rec.get("bare") is True:
                         util.write_text(dest + ".bare", "this ISO carries no role and none of its secrets\n")
+                mediaexpiry.record(folder, host, dest, [dest + end for end in (".id", ".install", ".bare")], info.get("made"), keep)
                 return dest, size
             finally:
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(tmp)
-    size = api.fetch(path, dest, progress)
-    if image:
+    with util.dir_lock(folder, ".build-" + host):
+        size = api.fetch(path, dest, progress)
         if util.sha256_file(dest) != sha:
             os.unlink(dest)
             raise KiwiError("The image does not match the SHA-256 the control node gave")
         util.write_text(dest + ".sha256", sha + "\n", 0o600)
+        mediaexpiry.record(folder, host, dest, [dest + ".sha256"], info.get("made"), keep)
     return dest, size
 
 
@@ -2934,7 +2940,7 @@ def joins_api(fleet_dir, what="", name="", fingerprint="", key=None):
     status, out = api.call("GET", "/api/controllers/waiting")
     if status != 200 or not isinstance(out.get("waiting"), list):
         raise KiwiError(out.get("error") or "the control node did not say it (%d)" % status)
-    return {k: out.get(k) or [] for k in ("waiting", "joined", "stopped")}
+    return {k: out.get(k) or [] for k in ("waiting", "joined", "stopped", "odd") if k != "odd" or out.get(k)}
 
 
 def reset_api(api, what="", body=None, key=None):

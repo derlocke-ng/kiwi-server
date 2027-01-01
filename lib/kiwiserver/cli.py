@@ -23,7 +23,7 @@ import sys
 import time
 import urllib.parse
 
-from . import targets as systems
+from . import mediaexpiry, targets as systems
 from . import VERSION, access as accessmod, address as addressmod, adopt as adoptmod, atrest as atrestmod, pieces as piecesmod, qr as qrmod, backup as backupmod, certs, config, federation as fedmod, iso as isomod, modules as modmod, plan as planmod, roles as rolesmod, sshca, sshport
 from . import facts, fleettext, form as formmod, logins as loginsmod, onion as onionmod, luks, mtu, providers, remote, router as routermod, setup as setupmod, store, toolchain as tcmod, unlock, util, wgconf, wgplain
 from . import machineagent as agentmod, stick as stickmod, card as cardmod, netboot as netbootmod, partstandby, machtable, asleep as asleepmod, names as namesmod, health as healthmod, join as joinmod, recovery as recoverymod, compliance as compliancemod, sources as sourcesmod, starter as startermod, wake as wakemod, fleetstate as statemod, reach as reachmod, spare as sparemod
@@ -47,11 +47,12 @@ def cache_dir_for(args):
             or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "kiwi-server"))
 
 
-def media_dir_for(args, fleet):
+def media_dir_for(args, fleet=None):
     """Where ISOs go: on disk, since they have to reach a stick or a provider anyway."""
     # KIWI_MEDIA_DIR: a control node keeps them in memory, since nothing of the fleet rests on its disk in the clear
+    folder = fleet.dir if fleet is not None else os.path.dirname(os.path.abspath(args.fleet))
     return os.path.abspath(getattr(args, "output_dir", None) or os.environ.get("KIWI_MEDIA_DIR")
-                           or os.path.join(fleet.dir, "output"))
+                           or os.path.join(folder, "output"))
 
 
 def out_dir_for(args, fleet):
@@ -239,6 +240,7 @@ class Outputs:
         self.bare_mark = self.iso + ".bare"        # the ISO carries no role and no secrets of it
         self.readme = os.path.join(self.dir, "README.txt")
         self.work = os.path.join(self.media, ".work")
+        self.installer_files = []
         self.host = host
 
     def status(self):
@@ -942,13 +944,20 @@ class Renderer:
         # the part answers and every browser refuses it (found by the move drill, 20 Nov 2026).
         self.scan()
         under = "." + host.hostname
-        own = "." + host.domain if getattr(host, "domain", "") else None
+        # (a part named by service lies in the network's domain, also on a machine whose own name has another one)
+        own = tuple("." + d for d in [getattr(host, "domain", "")] if d)
+        wide, limits = str(host.cfg.get("domain") or ""), certs.constraint_domains((host.cfg.get("tls") or {}).get("name_constraints"))
+        if wide and (not limits or ("." + wide).endswith(tuple("." + d for d in limits))):      # (one name that its CA may not sign would spoil them all)
+            own += ("." + wide,)
         more = [n for n in self._names.get(host.hostname, []) + self.ready_names(host)
                 if own and n.endswith(own) and n != host.hostname and not (n.endswith(under) and "." not in n[:-len(under)])]
         more = list(dict.fromkeys(more))
         al = (((host.module_settings or {}).get("reverse-proxy") or {}).get("federation") or {}).get("alias") or {}
-        if al.get("as") and own:        # what linked networks call those (cloud.berg-k7mq.home), as host_aliases for its own name
-            more += [n[:-len(own)] + "." + str(al["as"]) for n in more if not n.endswith("." + str(al["as"]))]
+        ours = "." + str(al.get("domain") or "")
+        if al.get("as") and len(ours) > 1:      # what linked networks call those (cloud.berg-k7mq.home), as host_aliases for its own
+            # name: only what lies in the domain they know, which need not be this machine's own
+            said = [n[:-len(ours)] + "." + str(al["as"]) for n in more if n.endswith(ours) and not n.endswith("." + str(al["as"]))]
+            more += [n for n in said if len(n) <= certs.NAME_MAX]       # (one too long would cost the machine its whole certificate)
         key, full = self.certificate(host, more)
         mf["reverse-proxy/tls_fullchain"] = util.read_bytes(full)
         mf["reverse-proxy/tls_privkey"] = util.read_bytes(key)
@@ -1436,6 +1445,7 @@ class Renderer:
                     shutil.rmtree(path)
                 for rel, (text, file_mode) in content.items():
                     util.write_text(os.path.join(path, rel), text, file_mode)
+                    o.installer_files.append(os.path.join(path, rel))
                 os.chmod(path, mode)
             else:
                 util.write_text(path, content, mode)
@@ -1454,20 +1464,30 @@ class Renderer:
         return o, produced
 
     def build(self, host, cache_dir):
-        if not systems.get(host.target).media.RECORDED:
-            return Renderer._build(self, host, cache_dir)
         # A render into the same files between Ignition and the ISO would give the image another build's disks.
         with self._building(host):
             o = self._build(host, cache_dir)
-            installmod.made(host, o.iso)
+            files = list(getattr(o, "installer_files", ()))
+            if systems.get(host.target).media.RECORDED:
+                installmod.made(host, o.iso)
+                files.extend([o.iso + ".id", o.iso + ".install"])
+            else:
+                files.append(o.iso + ".sha256")
+            if not os.path.isfile(o.iso + ".renewal"):  # temporary update media go at the end of the update
+                mediaexpiry.record(self.media_dir, host.name, thin.find(o.iso) or o.iso, files,
+                                   keep=self.fleet.defaults.get("install_media_days"))
             return o
 
     def _build(self, host, cache_dir):
         o, produced = self.render(host)
         mark = systems.get(host.target).media.build(self.tc, host, o, cache_dir, produced)
+        o.installer_files.extend(produced)
+        if o.files in produced:
+            o.installer_files.append(os.path.join(o.files, "media-id"))
         # Keep what the ISO carries beside it: the rendered role may be gone with the tmpfs.
         if mark or "KS_STACK=0" in util.read_text(o.script):
             util.write_text(o.bare_mark, mark or "this ISO carries no role and none of its secrets\n", 0o644)
+            o.installer_files.append(o.bare_mark)
         elif os.path.isfile(o.bare_mark):
             os.remove(o.bare_mark)
         return o
@@ -2708,6 +2728,7 @@ def cmd_list(args):
                      "offsite": None if errs else offsite_listed(h),         # its Backups tab's Offsite copy row
                      "ai": None if errs else ai_listed(h),          # its page's Model row (backlog 41)
                      "status": o.status(), "dir": o.dir, "iso": o.iso,
+                     "media_deletion": mediaexpiry.line(mediaexpiry.created(thin.find(o.iso) or o.iso), fleet.defaults.get("install_media_days")),
                      # its maintenance window as it keeps it (after its Tang servers' machines', its apps' warm standbys'
                      # and the control node's, windows.py), and why when it is not as set: the ⓘ beside it. Where it stays
                      # in a window another one needs: that warning's title and line, for its Updates row
@@ -3178,10 +3199,11 @@ def cmd_next(args):
                     remote.installed_anew(h, tgt)
             if started and remote.KNOWN_HOSTS:
                 # A login with the proven key is a first contact too. What is on record already stays (a lease another machine had).
-                for name in dict.fromkeys([addr] if h.standby_of else [h.hostname, addr]):
-                    if not remote._on_record(name):
-                        with open(remote.KNOWN_HOSTS, "a", encoding="utf-8") as known_hosts:
-                            known_hosts.write("%s %s\n" % (name, keys[0]))
+                with remote.writing():
+                    for name in dict.fromkeys([addr] if h.standby_of else [h.hostname, addr]):
+                        if not remote._on_record(name):
+                            with open(remote.KNOWN_HOSTS, "a", encoding="utf-8") as known_hosts:
+                                known_hosts.write("%s %s\n" % (name, keys[0]))
             util.say("%s is set up. Run this again for the next machine" % h.name)
         return
     if not where and installer.RECORDED and thin.find(o.iso) and not installmod.manual(h, o.iso):
@@ -3338,6 +3360,7 @@ def mark_off(fleet, name, off):
     def do(state):
         marks = state.setdefault("off", {})
         if off:
+            unlock.end_restart(state, name)
             marks[name] = int(time.time())
         else:
             marks.pop(name, None)
@@ -4783,8 +4806,6 @@ def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
         if not free:
             raise renewmod.NotNow("its OS image is being changed already")
         base = os.path.join(media_dir, h.name, h.name + ".iso")
-        _drop_made(media_dir, h.name)
-        kept = thin.find(base)              # install media somebody made: made anew, and they stay
         renewal = _renewal(fleet, h, client, role, well, ready)
         its, r.media_dir = r.media_dir, media_dir
         try:
@@ -4797,17 +4818,23 @@ def _renew_image(args, fleet, roles, ms, r, h, role, well, ready, controller):
             if not osimagemod.newer(version, had):
                 util.say("%s: update held: OS image %s cannot be fetched yet. Try again later." % (h.name, newest))
                 return None
-            if not kept:
-                util.write_text(base + ".renewal", "made for a change of its OS image\n", 0o600)
-            # The build record and .renewal belong to the ISO name. begin finds the bytes (possibly .thin) before upload.
-            renewal.begin(server["id"], r.build(h, cache).iso, _iso_key(h), version, had,
-                          update=r.updating or h.name in getattr(r, "catch_up", ()),
-                          pending_images=getattr(r, "pending_images", {}).get(h.name))
+            with util.dir_lock(media_dir, ".build-" + h.name):
+                _drop_made(media_dir, h.name)
+                if not thin.find(base):
+                    util.write_text(base + ".renewal", "made for a change of its OS image\n", 0o600)
+                iso = r.build(h, cache).iso
+                source = thin.shared_file(thin.find(iso) or iso)
+            with source:
+                renewal.begin(server["id"], iso, _iso_key(h), version, had,
+                              update=r.updating or h.name in getattr(r, "catch_up", ()),
+                              pending_images=getattr(r, "pending_images", {}).get(h.name))
         except (KiwiError, OSError) as e:
             raise renewmod.NotNow("its OS image stays as it is: %s" % (str(e).splitlines() or ["?"])[-1])
         finally:
             r.media_dir = its
-            _drop_made(media_dir, h.name)
+            # (a build that holds them a minute must not hide what begin did: the server may be on its way already)
+            with contextlib.suppress(KiwiError, OSError), util.dir_lock(media_dir, ".build-" + h.name):
+                _drop_made(media_dir, h.name)
             if not controller:
                 image.tidy(cache, media_dir)
         if renewal.through() == "back":
@@ -4936,8 +4963,12 @@ def vps_install(args, fleet, client, server):
     elif not args.confirmed:
         util.say(question)
 
+    if not os.path.isfile(media):       # (a person can take days to answer, and the media have a date)
+        raise KiwiError("%s: its install media are gone. %s" % (h.name, util.do("Make them again, then install.",
+                        "Build it again, then install: kiwi-server build %s %s" % (typed_path(fleet.path), h.name))))
     # Nobody owns the server while a person is thinking. Take another look under both locks before any write.
-    with one_install(fleet, server, h.name, client.id), (renewmod.alone(fleet, h.name) if ram else contextlib.nullcontext(True)) as free:
+    with one_install(fleet, server, h.name, client.id), (renewmod.alone(fleet, h.name) if ram else contextlib.nullcontext(True)) as free, \
+            thin.shared_file(media) as source:
         if not free:
             raise KiwiError("%s gets a new OS image already: try again when that is done" % h.name)
         old = p["before"]["server"]
@@ -5027,14 +5058,15 @@ def vps_install(args, fleet, client, server):
             raise KiwiError("Could not record the installation of %s (%s). The installer did not start." % (h.name, e)) from e
         say = lambda m: util.say("%s: %s" % (h.name, m))    # noqa: E731
         if anew:            # it is done once the installed system has proven its SSH host key
-            at = reinstallmod.install(client, h, current, media, digest, say, begun, check_start, check_provider)
+            at = reinstallmod.install(client, h, current, media, digest, say, begun, check_start, check_provider, release=source.close)
             say("its SSH host key is proven and on record")
             util.say("%s: next: kiwi-server apply %s %s --ssh %s@%s" % (h.name, typed_path(fleet.path), h.name, h.admin["user"], at))
             return
         if ram:
-            installmod.boot_live(client, current, media, key, say, check_start, digest, (previous or {}).get("key"), check_provider)
+            installmod.boot_live(client, current, media, key, say, check_start, digest, (previous or {}).get("key"),
+                                 check_provider, release=source.close)
         else:
-            installmod.install(client, current, media, key, say, check_start, digest, check_provider)
+            installmod.install(client, current, media, key, say, check_start, digest, check_provider, release=source.close)
             # the system in RAM this server ran before is over: the ISO it started from is on no record after `finish`
             over = [(x or {}).get("key") for x in (old if old and systems.get(old["target"]).IN_RAM else None, (old or {}).get("updated"), (old or {}).get("fallback"))]
             for k in wipe.isos_gone(h, client, sid, [k for k in dict.fromkeys(over) if k and k != key]):
@@ -5486,10 +5518,12 @@ def cmd_recover(args):
             return server.get("state")
         except ValueError:
             return None
+    unlocking = set(os.environ.get("KIWI_UNLOCKING", "").split())
+    unlocking.update(n for n in state.get("unlock_restarts") or {} if unlock.restart_until(state, n, fleet))
     events = watchdog.step(fleet, kinds, said, state, time.time(), restart, where, waits, open_it,
                            point if can_point else None, last=last, words=words,
                            site={n: site_of(fleet.hosts[n]) for n in kinds}, reached=reached,
-                           provider=provider if not args.dry_run else None)
+                           provider=provider if not args.dry_run else None, unlocking=unlocking)
     if not args.dry_run:
         steps = statemod.diff(looked, state)     # only what this look changed: a change meanwhile stays
         try:
@@ -7036,8 +7070,7 @@ def self_apply(update=False, role=None, address=None, follow=False, job=""):
     if job:
         body = unitshmod.PRELUDE + ownapply.begins(job) + body + "\n" + ownapply.ends(update)
     body += "\nexit $end"
-    # (as in remote.run_apart: systemd fills in ${NAME} of a unit's command, with nothing where it knows none. $$ is its word for a $)
-    return body if follow else SELF_APPLY % shlex.quote(body.replace("$", "$$"))
+    return body if follow else SELF_APPLY % shlex.quote(remote.unit_text(body))
 
 
 def own_keys_again(args, fleet, hosts, roles, ms):
@@ -8542,7 +8575,7 @@ def activity_lines(out):
         if isinstance(t, (int, float)) and not isinstance(t, bool) and t:
             return util.at(t, "%Y-%m-%d %H:%M")
         return timeline.said_at(t or j.get("id"))[:16]
-    from . import ui as uimod
+    from . import auditwords, ui as uimod
     queue = out.get("queue") or []
     waiting = {j["id"] for j in queue}
     lines = []
@@ -8560,7 +8593,7 @@ def activity_lines(out):
     lines.append("Audit log")
     for e in out.get("entries") or []:
         lines.append("  %-16s %s %s  (%s%s)" % (timeline.said_at(e.get("time")), e.get("what") or "",
-                                               " ".join(e.get("hosts") or []),
+                                               auditwords.link_outcome(e) or " ".join(e.get("hosts") or []),
                                                "%s (%s)" % (e["person"], e.get("user")) if e.get("person") else e.get("user") or "",
                                                ", " + e["address"] if e.get("address") else ""))
     return lines
@@ -9210,6 +9243,8 @@ def cmd_control(args):
             return
         for r in got["waiting"]:
             print("%s  waits for a yes  %s  from %s  %s" % (r["name"], r["fingerprint"], r["from"], "nobody logged in yet" if r.get("elsewhere") else r.get("person") or ""))
+        for line in got.get("odd", []):
+            print(line["text"])
         for r in got["joined"]:
             print("%s  joined %s  from %s  %s" % (r["name"], util.at(r["at"]), r["from"], r["person"]))
         for r in got["stopped"]:
@@ -9812,6 +9847,21 @@ def connect_account(fleet, ms, h, target, module, public, ssh=None):
     return label, answer
 
 
+def audit_local_links(fleet, action, people):
+    """Links made by a direct command. The control node records its own requests with their actual maker."""
+    from . import auditchain
+    directory = os.path.join(fleet.dir, "control")
+    try:
+        util.make_folder(directory)     # (the log has a lock of its own: a sync with the control node holds the folder's for minutes)
+        for p in people:
+            if isinstance(p, dict) and p.get("link"):
+                auditchain.append(os.path.join(directory, "audit.jsonl"), {
+                    "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "user": getpass.getuser(),
+                    "what": "accounts: " + action, "name": p["name"], "told": False}, auditchain.key_from_seed(fleet.dir))
+    except (OSError, KiwiError):
+        util.warn("The audit log could not be updated.")
+
+
 def cmd_accounts(args):
     """The network's accounts (the accounts module), from here: invite codes and requests (the
     sign-up page's), and the accounts themselves with the links that set their passwords. Prints
@@ -9851,6 +9901,17 @@ def cmd_accounts(args):
     if getattr(args, "dry_run", False) and what in ACCOUNT_KNOWN and what not in ACCOUNT_READS + ("erase", "handover"):
         util.say("accounts %s would be done on %s. Nothing done" % (" ".join([what] + rest), h.name))
         return
+    direct = not args.jabber and not os.environ.get(util.PARENT_SAVES)
+    if direct and what == "link" and len(rest) != 1:
+        raise KiwiError("Choose one account.")
+    if direct and what == "link" and not (args.to or args.ssh) and to_control_node(fleet.dir):
+        from . import controlsync
+        body = {"op": "public-link" if public else "link", "name": rest[0].strip().lower(), "tell": not args.no_tell}
+        shown = controlsync.accounts_connect_api(fleet.dir, body)["shown"]
+        if shown.get("warning"):
+            util.warn(shown["warning"], "link-unsent")
+        print(json.dumps({"name": body["name"], "link": shown["value"]}))
+        return
     if what in ("where", "erase") and not args.jabber:
         return accounts_erase(args, fleet, roles, h, what, rest)
     if what == "handover" and not args.jabber:
@@ -9869,6 +9930,8 @@ def cmd_accounts(args):
             people = import_rows(f.read())
         out = remote.run(remote.reach(h, args.ssh), import_script(people), timeout=60 + 5 * len(people)).decode(errors="replace")
         people = import_answer(people, out)
+        if direct:
+            audit_local_links(fleet, "create", people)
         for p in people:
             if "used" in p:
                 p["used"] = used_before(fleet, p)
@@ -9944,6 +10007,21 @@ def cmd_accounts(args):
         out = json.dumps(got)
     else:
         out = remote.run(remote.reach(h, args.ssh), cmd).decode(errors="replace").strip()
+    if direct and what in ("link", "create"):
+        from . import ui
+        # Ignore extra SSH output. Only the control node needs the account id.
+        for line in reversed(out.splitlines()):
+            try:
+                answer = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(answer, dict) or not answer.get("name") or "link" not in answer:
+                continue
+            if what == "link" and not args.no_tell:
+                util.warn(ui.LINK_UNSENT, "link-unsent")
+            audit_local_links(fleet, ("public " if public else "") + what, [answer])
+            out = json.dumps({"name": answer["name"], "link": answer["link"]} if what == "link" else answer)
+            break
     if what == "list" and not os.environ.get(util.PARENT_SAVES):
         oauth.report(fleet, ms, h, public, args.ssh)
     if what in ACCOUNT_ACCESS:
@@ -12021,8 +12099,13 @@ def cmd_client(args):
             # Fedora's installer: the file named, or fetched here once (about 1.3 GB, into the cache)
             base = os.path.abspath(args.base) if args.base else clientiso.fedora_base_iso(tc, cache_dir_for(args))
             os.makedirs(util.parent(os.path.abspath(out)), exist_ok=True)
-            clientiso.build(tc, base, os.path.abspath(out), ks, work)
-            os.chmod(os.path.abspath(out), 0o600)       # it carries the join code
+            root = media_dir_for(args, fleet)
+            here = mediaexpiry.inside(root, name, out) is not None
+            with util.dir_lock(root, ".build-" + name) if here else contextlib.nullcontext():
+                clientiso.build(tc, base, os.path.abspath(out), ks, work)
+                os.chmod(os.path.abspath(out), 0o600)       # it carries the join code
+                if mediaexpiry.record(root, name, out, keep=fleet.defaults.get("install_media_days"), export=True):
+                    mediaexpiry.announce(fleet, out, root)
         finally:
             shutil.rmtree(work, ignore_errors=True)
         util.say("%s: install media for %s (%s); a USB stick from it with any image writer. It installs from the "
@@ -12341,9 +12424,11 @@ def _render_or_build(args, build):
                 joinmod.make(fleet, master, (master.role_settings or {}).get("mesh_subnet") or "10.8.0.0/16", h)
             if build:
                 util.say("building %s (%s, %s) -> %s" % (h.name, h.target, h.role, out_dir))
-                _drop_made(media_dir_for(args, fleet), h.name)      # (these are a person's: they stay)
-                o = r.build(h, cache_dir_for(args))
+                with r._building(h):        # (not while a change of its OS image makes them)
+                    _drop_made(media_dir_for(args, fleet), h.name)      # (these are a person's: they stay)
+                    o = r.build(h, cache_dir_for(args))
                 util.say("%s: %s (%d MB)" % (h.name, o.iso, thin.size(thin.find(o.iso) or o.iso) >> 20))
+                mediaexpiry.announce(fleet, thin.find(o.iso) or o.iso)
                 if luks.uses_one_time_key(h) and not luks.opens_itself_once(h) and not systems.get(h.target).disk.password_announced():   # (a board's: its build said it)
                     util.say("%s: at its first boot the disk asks for the one-time LUKS password in %s" % (h.name, luks.once_file(h)))
             else:
@@ -16364,6 +16449,8 @@ def cmd_wake(args):
     unlocks = not getattr(args, "no_unlock", False)
     fleet, roles, ms = load(args, need_roles=unlocks)
     hosts = fleet.select(list(dict.fromkeys(args.host)))
+    if not unlocks:
+        _cancel_restarts(fleet, args.host)
 
     # Unlock it too: its Tang servers answer for it while it starts (docs/design/unlock.md); only once a packet goes out
     def before(host):
@@ -16462,7 +16549,7 @@ def cmd_netboot(args):
                                    module="cancel" if args.cancel else "restart" if args.restart else "",
                                    at="%g" % args.hours):
             sys.exit(1)
-        return
+        return not args.cancel
     book = getattr(args, "book", None) or os.path.join(fleet_dir, "control", "netboot")
     if args.cancel:
         if queue:           # (its netboot node as the request named it: also when it runs the netboot app no more)
@@ -16493,18 +16580,26 @@ def cmd_netboot(args):
     r = Renderer(fleet, roles, out_dir_for(args, fleet), tc, ms, media_dir_for(args, fleet))
     cache = cache_dir_for(args)
     isomod.LAN_CACHE = lan_cache(fleet, roles, ms, cache)
-    o, produced = r.render(host)
-    ca = r.ca_cert(host)
-    if not ca:
-        raise KiwiError("%s: the network has no CA (tls.auto is off): the installer could not check the netboot node's "
-                        "certificate, and its own file goes over HTTPS only" % host.name)
-    piece = netbootmod.piece(tc, host, o, produced, cache, mac, https, ca)
-    data = netbootmod.tar(host, piece, args.hours, mac=mac, via=via.name)
-    if args.out:
-        util.write_bytes(args.out, data, 0o600)
-        util.say("%s (%s): its installer for %s in %s (it holds its secrets: hand it on, then delete it)"
-                 % (host.name, mac, via.name, args.out))
-        return
+    with r._building(host):
+        o, produced = r.render(host)
+        ca = r.ca_cert(host)
+        if not ca:
+            raise KiwiError("%s: the network has no CA (tls.auto is off): the installer could not check the netboot node's "
+                            "certificate, and its own file goes over HTTPS only" % host.name)
+        piece = netbootmod.piece(tc, host, o, produced, cache, mac, https, ca)
+        data = netbootmod.tar(host, piece, args.hours, mac=mac, via=via.name)
+        inputs = [p for p in produced if p in (o.bu, o.preseed)]
+        files = produced + o.installer_files
+        if inputs:
+            mediaexpiry.record(r.media_dir, host.name, inputs[0], files, keep=fleet.defaults.get("install_media_days"))
+        if args.out:
+            mediaexpiry.check_export(r.media_dir, args.out, files)
+            util.write_bytes(args.out, data, 0o600)
+            if mediaexpiry.record(r.media_dir, host.name, args.out, keep=fleet.defaults.get("install_media_days"), export=True):
+                mediaexpiry.announce(fleet, args.out, r.media_dir)
+            util.say("%s (%s): its installer for %s in %s (it holds its secrets: hand it on, then delete it)"
+                     % (host.name, mac, via.name, args.out))
+            return True
     if queue:
         pid = netbootmod.enqueue(queue, mac, data, book)
         util.say("%s (%s): its installer waits on the control node; %s fetches it with its next report (within a minute)"
@@ -16521,6 +16616,20 @@ def cmd_netboot(args):
     util.say("%s (%s) waits for its reinstall on %s for %g hours: its disk is wiped at its next network boot"
              % (host.name, mac, via.name, args.hours))
     netbootmod.boot_next(host, mac, True, restart=args.restart)
+    return True
+
+
+def _can_send_password(host, control):
+    """Can the control node use a recorded password and boot key on a known route?"""
+    return (control not in (None, host) and unlock.password_over_ssh(host) and bool(unlock._boot_key_of(host))
+            and (unlock.reached_at_boot(host, control) or any(via for _, _, via in unlock.ways_in(host))))
+
+
+def _unlocking(args, host):
+    """The control node's restart job already says when it will send the password."""
+    return (args.action == "restart" and args.yes and not args.dry_run and not args.porcelain and not getattr(args, "no_unlock", False)
+            and bool(os.environ.get("KIWI_CONTROL_JOB")) and unlock.ssh_only(host)
+            and _can_send_password(host, agentmod.control_host(host.fleet)))
 
 
 def reboot_several(args, fleet, roles, ms, hosts):
@@ -16533,7 +16642,7 @@ def reboot_several(args, fleet, roles, ms, hosts):
     for e in check(fleet, roles, ms, hosts, strict=False):      # (nothing is written: a wrong setting is no reason to stay up)
         util.warn(e)
     names, me = [h.name for h in hosts], agentmod.control_host(fleet)
-    words = powermod.several(names, [h.name for h in hosts if unlock._way(h).startswith("by a person")],
+    words = powermod.several(names, [h.name for h in hosts if unlock._way(h).startswith("by a person") and not _unlocking(args, h)],
                              control=me is not None and me.name in names)
     if args.porcelain:
         print(json.dumps({"hosts": names, "action": args.action, "what": [words]}))
@@ -16546,10 +16655,32 @@ def reboot_several(args, fleet, roles, ms, hosts):
         raise KiwiError("nothing done: add --yes to reboot %s" % ", ".join(names))
     if forward_to_control(fleet, "reboot", names, "", at="no-unlock" if getattr(args, "no_unlock", False) else ""):
         return
-    opened = () if getattr(args, "no_unlock", False) else unlock_too(fleet, roles, ms, hosts)
+    skip = getattr(args, "no_unlock", False)
+    # (only the control node's own job has somebody who unlocks them later: unlock_too)
+    later = {h.name for h in hosts if not skip and me not in (None, h) and unlock.ssh_only(h) and os.environ.get("KIWI_CONTROL_JOB")}
+    opened = unlock_too(fleet, roles, ms, [h for h in hosts if h.name not in later], skip=skip)
     r = Renderer(fleet, roles, out_dir_for(args, fleet), None, ms)
     r.scan()
-    carefulmod.reboot(fleet, roles, hosts, r, me=os.environ.get("KIWI_CONTROL_HOST"), opened=opened)
+
+    def before(h):
+        return _restart_window(fleet, roles, ms, h) if h.name in later else contextlib.nullcontext()
+
+    carefulmod.reboot(fleet, roles, hosts, r, me=os.environ.get("KIWI_CONTROL_HOST"), opened=set(opened) | later,
+                      **({"before_restart": before} if later else {}))
+
+
+@contextlib.contextmanager
+def _restart_window(fleet, roles, ms, host):
+    """Start the minutes only after the reboot checks pass."""
+    opened = unlock_too(fleet, roles, ms, [host])
+    if host.name not in opened and unlock.ssh_only(host):
+        util.say("Use Unlock disk on the page for %s if it waits for its LUKS password." % host.name)
+    try:
+        yield
+    except (KiwiError, OSError, KeyboardInterrupt):
+        if host.name in opened:
+            _cancel_restarts(fleet, [host.name])
+        raise
 
 
 def cmd_power(args):
@@ -16565,7 +16696,7 @@ def cmd_power(args):
     host = hosts[0]
     if host.role in roles:
         rolesmod.resolve_settings(roles[host.role], host, ms)       # its modules: the control page, say
-    words = powermod.what(host, roles, args.action, self_on)
+    words = powermod.what(host, roles, args.action, self_on, unlocking=_unlocking(args, host))
     if args.porcelain:
         print(json.dumps({"host": host.name, "action": args.action, "what": words}))
         return
@@ -16578,14 +16709,16 @@ def cmd_power(args):
         raise KiwiError("nothing done: add --yes to %s %s" % ("power off" if args.action == "off" else "reboot", host.name))
     if self_on and not args.ssh and forward_to_control(fleet, "reboot", [host.name], "", at="self"):
         return                      # (its audit log says who)
-    if args.action == "restart" and not getattr(args, "no_unlock", False) and not args.dry_run:
-        unlock_too(fleet, roles, ms, [host])
+    skip = getattr(args, "no_unlock", False)
+    if args.action == "restart" and skip:
+        _cancel_restarts(fleet, [host.name])
     in_use = [m.name for m in fleet.masters()]
     if host.name in in_use and len(in_use) > 1:
         # two masters in use are never away at once (docs/design/two-masters.md): with a control node this is its job,
         # where a master's restart waits until the other one is back, also from Kiwi Server and the command line (a
         # review, 22 Dec 2026: only the page's button waited)
-        if not args.ssh and forward_to_control(fleet, "poweroff" if args.action == "off" else "reboot", [host.name], ""):
+        if not args.ssh and forward_to_control(fleet, "poweroff" if args.action == "off" else "reboot", [host.name], "",
+                                                at="no-unlock" if skip and args.action == "restart" else ""):
             return
         # the master its turn waited for reported again: its VPN server and its Pi-hole first (its report can come
         # before them where it reaches the control node without its own VPN server)
@@ -16618,8 +16751,9 @@ def cmd_power(args):
                     _others_carry(host, fleet.masters(), {})
                 except (KiwiError, OSError) as e:
                     util.warn("%s. Restarting %s may leave the VPN down until it returns." % (str(e).rstrip("."), host.name))
-                take.pending = True  # Asynchronous. The machine ends this turn at boot.
-            powermod.run(host, args.action, args.ssh)
+            with _restart_window(fleet, roles, ms, host) if args.action == "restart" and not skip else contextlib.nullcontext():
+                take.pending = pair  # Asynchronous. The machine ends this turn at boot.
+                powermod.run(host, args.action, args.ssh)
         except (KiwiError, OSError, KeyboardInterrupt) as e:
             if carefulmod.restart_refused(e):
                 take.pending = False
@@ -16771,6 +16905,13 @@ def cmd_unlock(args):
         if not args.host or args.more:
             raise KiwiError("Choose one machine or PC for Boot SSH.")
         return set_boot_ssh(fleet, args.host, args.boot_ssh)
+    if getattr(args, "restart_window", False):
+        h = fleet.hosts.get(args.host)
+        until = unlock.restart_until(fleet_state(fleet), args.host, fleet)
+        if not until or h is None or not unlock.ssh_only(h):
+            raise KiwiError(unlock.RESTART_REFUSED % args.host)
+        unlock.type_key(h, timeout=until - time.time(), restart=until)
+        return
     if getattr(args, "self_unlock", None):
         return self_unlock(args, fleet)
     if getattr(args, "hours", None) is not None or getattr(args, "question", None):
@@ -17230,15 +17371,30 @@ def unlock_by_control(fleet, names, args):
     raise SystemExit(1)                 # (it ran there and did not unlock: its log said why)
 
 
-def _window_lock(fleet, name):
-    # Unlock disk must not come between taking back the planned minutes here and closing the keys on the Tang servers.
-    return util.dir_lock(fleet.resolve_path("output"), ".unlock-" + name)
+_window_lock = unlock.window_lock
 
 
-def _window_open(st, name, until, planned):
+def _window_open(st, name, until, planned, restart=False, paused=False):
     """The end of a machine's unlock minutes: a person's and a planned restart's stand beside each other (unlock.minutes_until), so
     that neither shortens or ends the other's."""
     st.setdefault("unlock_planned" if planned else "unlock_windows", {})[name] = until
+    if planned:
+        return
+    if restart:
+        # Wake can start with an old power-off mark. A pause already in force also yields to the request.
+        st.setdefault("unlock_restarts", {})[name] = {
+            "since": int(time.time()), "until": until, "off": (st.get("off") or {}).get(name), "paused": paused}
+    else:
+        (st.get("unlock_restarts") or {}).pop(name, None)
+
+
+def _cancel_restarts(fleet, names=None):
+    def cancel(state):
+        for name in list(state.get("unlock_restarts") or {}):
+            if names is None or name in names:
+                unlock.end_restart(state, name)
+    if fleet_state(fleet).get("unlock_restarts"):
+        change_state(fleet, cancel)
 
 
 def _window_end(st, name, until):
@@ -17268,9 +17424,12 @@ def planned_over(fleet, roles, ms, h, until=None):
         util.warn("%s: its planned minutes on the Tang server %s end by its timer (%s)" % (h.name, ring or "?", why))
 
 
-def unlock_too(fleet, roles, ms, hosts):
+def unlock_too(fleet, roles, ms, hosts, skip=False):
     """"Unlock it too" of Reboot and Power on, a person's word that it may unlock (docs/design/unlock.md): Unlock disk before
     it starts, also for On demand. The names it was done for; one that failed is said and starts as its At boot says."""
+    if skip:
+        _cancel_restarts(fleet, [h.name for h in hosts])
+        return []
     want = [h.name for h in hosts if unlock._way(h) not in ("not encrypted", "in RAM")]
     if not want:
         return []
@@ -17330,12 +17489,17 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
                 failed.append(name)
             continue
         h = hosts[name]
+        if not person and not planned and os.environ.get("KIWI_CONTROL_JOB") and not unlock.wanted(h) and not unlock.opened_unasked(h):
+            raise KiwiError(unlock.RESTART_REFUSED % name)
         mins = max(1, min(int(minutes or h.cfg["unlock"].get("minutes") or 5), 1440))
         if planned or restart:
             mins = max(mins, PLANNED_MINUTES)
         with _window_lock(fleet, name):
             until = time.time() + mins * 60
-            change_state(fleet, lambda st: _window_open(st, name, until, planned))
+            control = agentmod.control_host(fleet) if restart and person and unlock.ssh_only(h) else None
+            # (only the control node's own job can leave the sending to it: a computer's word about this restart never gets there)
+            asked = control not in (None, h) and bool(os.environ.get("KIWI_CONTROL_JOB"))
+            change_state(fleet, lambda st: _window_open(st, name, until, planned, restart=asked, paused=tangkeys.paused(fleet)))
             by = []
             if unlock.wanted(h):
                 by = (tangkeys.let(fleet, servers, [name], mins, person=False, until=until) if planned else
@@ -17353,6 +17517,14 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
                     change_state(fleet, lambda st: _window_end(st, name, until))     # (no restart: nothing opens)
                     util.warn("%s: %s of its Tang servers could be told. Try again when they answer." % (name, "too few" if by else "none"))
                 continue
+        if asked:
+            words = ("%s unlocks at its next start, until %s." if _can_send_password(h, control) else
+                     "Kiwi will try to unlock %s until %s.")
+            util.say(words % (name, util.at(until)))
+            continue
+        if control not in (None, h) and not unlock.reached_at_boot(h, control):
+            util.say("%s waits for its LUKS password after the restart. Use Unlock disk then." % name)
+            continue
         ssh = unlock.takes_password(h)
         place = unlock.waiting_place(h, tunnels=tunnels) if ssh and address is None else None
         # A spare route through Boot SSH may be configured even when enough servers answer directly.
@@ -17360,8 +17532,9 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
         if place is None and address is None and not forward:
             if by or ssh:
                 # (without Boot SSH it may wait right now: its boot system asks its Tang servers every few seconds)
-                util.say(("%s unlocks at its next start, until %s" if ssh and unlock.password_reaches(h) else "%s unlocks now if it waits, or at its next start, until %s")
-                         % (name, util.at(until)))
+                words = ("%s unlocks at its next start, until %s" if ssh and unlock.password_reaches(h) else
+                         "%s unlocks now if it waits, or at its next start, until %s")
+                util.say(words % (name, util.at(until)))
             else:
                 failed.append(name)
                 util.warn("%s: none of its Tang servers could be told, and it has no Boot SSH: its LUKS password at its screen" % name)
@@ -17532,6 +17705,8 @@ def set_pause(fleet, servers, on):
     if not new:
         raise KiwiError("defaults.unlock could not be written into the fleet file")
     _write_checked(fleet, new)
+    if on:
+        _cancel_restarts(fleet)
     util.say("Automatic unlock is paused: machines unlock after planned restarts only" if on else "Automatic unlock is on again")
     _settle(fleet.path, servers)
 
@@ -18045,6 +18220,7 @@ def build_on_node(args):
     for h in hosts:
         path, size = controlsync.media_api(fleet.dir, os.path.basename(fleet.path), h.name, folder)
         util.say("%s: %s (%d MB)" % (h.name, path, size >> 20))
+        mediaexpiry.announce(fleet, path)
     util.say(systems.build_done())
     return True
 
@@ -18118,6 +18294,7 @@ def cmd_stick(args):
                                       progress=lambda done, total: util.say("%d %% written" % (done * 100 // total)))
     util.say("%s is on %s (%d MB): take the stick out and start the machine from it" % (
         os.path.basename(args.file), shown, written // 10 ** 6))
+    return True
 
 
 def card_lines(d):
@@ -18188,35 +18365,38 @@ def cmd_card(args):
         if expected and expected.lower() != digest:
             raise KiwiError("The image's SHA-256 is not the one its build took. Nothing was written")
         expected = digest
-    total, checked = cardmod.check_image(image, expected)
-    ident, typed = args.drive, args.typed or ""
-    if not args.erase:
-        if not sys.stdin.isatty():          # erasing a card is never taken for granted
-            raise KiwiError("writing erases everything on %s: run this in a terminal, or with --erase" % args.drive)
-        got = cardmod.probe_on(tgt) if tgt else cardmod.here()
-        found = cardmod.drives(*(got or ("", {})), known=known, need=total)
-        real = os.path.realpath(args.drive) if not tgt else args.drive
-        d = next((x for x in found if args.drive in (x["id"], x["dev"]) or real == x["dev"]), None)
-        if d is None:
-            raise KiwiError("%s: no SD card or USB drive of that name in %s" % (args.drive, where))
-        for line in card_lines(d):
-            util.say(line)
-        cardmod.allowed(dict(d, ask=""), args.seen)       # (refused: said now, before any question)
-        ident = d["id"]
-        if d["ask"]:
-            util.say("%s: %s" % (d["name"], d["ask"]))
-            typed = input("Type its name, %s, to write %s's image onto it. EVERYTHING ON IT IS ERASED: " % (d["name"], board.name)).strip()
-        elif input("Write %s's image onto it? EVERYTHING ON IT IS ERASED. [y/N]: " % board.name).strip().lower() not in ("y", "yes"):
-            util.say("nothing written")
-            return
-        args.seen = args.seen or d["seen"]
-    elif not args.seen:
-        raise KiwiError("--erase writes a drive only as it was shown: give the mark it was shown with (--seen)")
-    done = cardmod.write(image, ident, tgt=tgt, where=where, seen_as=args.seen or "", typed=typed, sha256=checked,
-                         known=known, progress=lambda n, t: util.say("%d %% written" % (n * 100 // t)))
+    with cardmod._checked_image(image, expected) as checked:
+        total, _, _ = checked
+        ident, typed = args.drive, args.typed or ""
+        if not args.erase:
+            if not sys.stdin.isatty():          # erasing a card is never taken for granted
+                raise KiwiError("writing erases everything on %s: run this in a terminal, or with --erase" % args.drive)
+            got = cardmod.probe_on(tgt) if tgt else cardmod.here()
+            found = cardmod.drives(*(got or ("", {})), known=known, need=total)
+            real = os.path.realpath(args.drive) if not tgt else args.drive
+            d = next((x for x in found if args.drive in (x["id"], x["dev"]) or real == x["dev"]), None)
+            if d is None:
+                raise KiwiError("%s: no SD card or USB drive of that name in %s" % (args.drive, where))
+            for line in card_lines(d):
+                util.say(line)
+            cardmod.allowed(dict(d, ask=""), args.seen)       # (refused: said now, before any question)
+            ident = d["id"]
+            if d["ask"]:
+                util.say("%s: %s" % (d["name"], d["ask"]))
+                typed = input("Type its name, %s, to write %s's image onto it. EVERYTHING ON IT IS ERASED: " % (d["name"], board.name)).strip()
+            elif input("Write %s's image onto it? EVERYTHING ON IT IS ERASED. [y/N]: " % board.name).strip().lower() not in ("y", "yes"):
+                util.say("nothing written")
+                return
+            args.seen = args.seen or d["seen"]
+        elif not args.seen:
+            raise KiwiError("--erase writes a drive only as it was shown: give the mark it was shown with (--seen)")
+        done = cardmod.write_open(checked, ident, tgt=tgt, where=where, seen_as=args.seen or "", typed=typed,
+                                    known=known, progress=lambda n, t: util.say("%d %% written" % (n * 100 // t)))
     d = done["drive"]
     util.say("Written and read back: %s's image is on the %s %s in %s (%s); SHA-256 of the image %s" % (
         board.name, d["size_said"], "SD card" if d["kind"] == "card" else "drive", where, d["model"], done["sum"]))
+    return True
+
 
 def cmd_doctor(args):
     checks = []
@@ -18934,7 +19114,7 @@ options, where a command reads them (kiwi-server <command> --help says which):
 # 1 Dec 2026, item 7). Every command still takes all seven, as before: a call that names one where it means nothing
 # runs. tests/test_cli_common.py holds each row to what the command's handler reads.
 COMMON = {
-    "output_dir": "access adopt apply build bundle card check connect device enroll link list move mtu nbde netboot next old-data onion openwrt power preview "
+    "output_dir": "access adopt apply build bundle card check connect desktop device enroll link list move mtu nbde netboot next old-data onion openwrt power preview "
                   "ram-watch remove render renumber rotate script status switchover take-in unlock update vps",
     "cache": "adopt apply build desktop netboot ram-watch render take-in update",
     "toolchain": "adopt apply build bundle check connect desktop doctor netboot next preview ram-watch render script "
@@ -19300,6 +19480,7 @@ def build_parser():
                    help="erase: only these apps (as where lists them), else the ticked ones; the account always. export: only these, else all")
     s.add_argument("--yes", action="store_true", help="erase: it cannot be undone, so it asks for this")
     s.add_argument("--later", action="store_true", help=argparse.SUPPRESS)      # the control node tells the apps itself, after its answer
+    s.add_argument("--no-tell", action="store_true", help="Make a reset link without telling the person.")
     s.add_argument("--no-link", action="store_true", help=argparse.SUPPRESS)    # create: no reset link, which nobody would read (SCIM)
     s.add_argument("--disabled", action="store_true", help=argparse.SUPPRESS)   # create --no-link: it may not log in until it is enabled (SCIM)
     s.add_argument("--dry-run", action="store_true", help=DRY_RUN)
@@ -19658,6 +19839,7 @@ def build_parser():
     s.add_argument("--stop", action="store_true", help="with --group: they are Automatic no longer")
     s.add_argument("--minutes", type=int, metavar="N", help="how long its Tang servers answer for it (default: unlock.minutes, 5)")
     s.add_argument("--planned", action="store_true", help="the control node's own, before a planned restart: no emergency key")
+    s.add_argument("--restart-window", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--no-emergency", action="store_true",
                    help="the control node's own beside other jobs: no emergency key, no LUKS password to a machine with Tang servers")
     s.add_argument("--over", action="store_true", help="the control node's own: the planned restart is over, its minutes end now")
@@ -19799,6 +19981,27 @@ INNER = {"agent", "helper", "notify", "pieces", "bundle", "serve-public", "recov
 INNER |= {"gone", "federate", "standby", "switch", "service", "plan", "watch", "client", "enroll", "qr", "take-in"}
 
 
+def _check_media(args, result):
+    """Check local media only after a command has made or used them or added a machine."""
+    if os.environ.get("KIWI_CONTROL_JOB") or os.environ.get("KIWI_COMPLETING") or getattr(args, "dry_run", False):
+        return
+    cmd = args.cmd
+    if cmd == "stick" and result is True:
+        # A stick takes a file. Only a network with that file in its output folder is ours to check.
+        folder = os.path.dirname(os.path.abspath(args.file))
+        selected = args.output_dir or os.environ.get("KIWI_MEDIA_DIR")
+        for root in (folder, os.path.dirname(folder)):
+            path = os.path.join(os.path.dirname(root), "fleet.yaml")
+            if (root == os.path.abspath(selected) if selected else os.path.basename(root) == "output") and os.path.isfile(path):
+                mediaexpiry.local(path, root)
+                return
+    if (cmd == "add" or cmd == "build" and not args.starter or cmd in ("card", "netboot") and result is True
+            or cmd in ("desktop", "client") and args.action == "iso"
+            or cmd == "vps" and args.action == "install"):
+        if args.fleet and args.fleet != "-":
+            mediaexpiry.local(args.fleet, media_dir_for(args))
+
+
 def main(argv=None):
     p = build_parser()
     words = sys.argv[1:] if argv is None else list(argv)
@@ -19839,6 +20042,7 @@ def main(argv=None):
     rc, saved, busy = 0, True, None
     try:
         result = args.fn(args)
+        _check_media(args, result)
         if args.fn in (cmd_ring, cmd_apply_or_preview) and type(result) is int:
             rc = result
         sys.stdout.flush()      # a closed pipe must surface here, not in the interpreter's exit flush

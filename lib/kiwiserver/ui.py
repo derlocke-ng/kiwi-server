@@ -1164,10 +1164,17 @@ def waiting_devices(j, overview=False):
                   key="joining")] if waiting else []
 
 
+def link_notices(j):
+    """The personal lines of Overview and Controllers, including when a computer has been offline for a day."""
+    now = time.time()
+    notices = [row("Reset link", value=line["text"]) for line in (j or {}).get("odd") or [] if now - 86400 < line["at"] <= now + 300]
+    return [group("", notices)] if notices else []
+
+
 def new_devices(j, overview=False):
     """What joined by a login lately, with Not me, and the accounts whose logins add no device after it. `overview`: only this
     person's own, for a day."""
-    j, parts = j or {}, []
+    j, parts = j or {}, link_notices(j)
     joined = [row(r["name"], "%s\n%s" % (_joins(r), util.at(r["at"], "%d %b %H:%M")), lines=2, buttons=[
         button("Not me…" if r["mine"] else "Not theirs…", "join-not-me:" + r["name"], "",
                ["Put %s out?" % r["name"], "No other device joins by the login of %s until the password is changed." % r["person"], "Put out"])])
@@ -3536,6 +3543,8 @@ def media_place(name, media, *, provider="", disk="", target="", job="", builder
     system = systems.get(target)
     parts = system.actions.parts(name, media, system=system, provider=provider, disk=disk, job=job, builder=builder,
                                  kernel_build=kernel_build, words=words)
+    if media.get("deletion"):
+        parts.append({"kind": "note", "text": media["deletion"]})
     return {"key": "media", "title": title, "sub": name, "back": {"to": "/hosts/%s" % name, "label": name},
             "parts": parts + [{"kind": "note", "text": "Kept in the control node's memory: gone after its restart."}]}
 
@@ -4753,7 +4762,8 @@ def desktop_overview(v, said, now):
                     "For a USB stick to start %s from" % name, lines=0, icon=["dialog-warning-symbolic", "warn", "Make it again"] if old else None,
                     info="It installs its OS on an encrypted disk and is enrolled at its first start, within 14 days.",
                     buttons=[first, button("Delete", "desk-media-drop:" + name, ask=["Delete its install media here?", "Make install media… makes "
-                                                                                     "them again.", "Delete"])])], where=where))
+                                                                                     "them again.", "Delete"])])], where=where,
+                desc=v.get("media_deletion" if where == "page" else "media_here_deletion") or ""))
     if said["takes"]:
         acts = [row("Update OS", "Its OS update, now: rpm-ostree or apt", go="desk-order:update:" + name, act=True),
                 row("Apply profile", "Reapply CA and VPN", go="desk-order:profile:" + name, act=True)]
@@ -5807,6 +5817,22 @@ def account_new_place(kind=""):
                      "required": True}] + ([] if kind else [{"name": "display", "label": "Display name"}])}]}
 
 
+LINK_UNSENT = "We could not tell the person."
+LINK_NOTE = "The link works once within a day."
+
+
+def link_for(name):
+    return "Give it to %s." % name
+
+
+def account_link_place(name, public=False, unreachable=False):
+    do = "account-link-make:" + ("public:" if public else "") + name
+    return {"key": "account-link", "title": "Reset link", "sub": "", "back": BACK_TO_ACCOUNTS, "parts": [
+        {"kind": "form", "title": name, "do": do, "submit": button("Make link", do, "suggested"),
+         "fields": [{"name": "tell", "label": "Tell the person", "kind": "check", "value": "1",
+                     "hint": "We cannot reach this person." if public or unreachable else ""}]}]}
+
+
 def account_display_place(name, display):
     do = "account-update:" + name
     return {"key": "account-display", "title": "Display name", "sub": name, "back": BACK_TO_ACCOUNTS, "parts": [
@@ -6282,7 +6308,7 @@ def once_of(place, shown):
     its own dialog and keeps it nowhere (the page draws the part marked `once`)."""
     if shown and shown.get("value"):
         place["shown_once"] = [{"title": shown["title"], "text": shown.get("text") or "", "code": shown["value"],
-                                "note": shown.get("note") or ""}]
+                                "note": shown.get("note") or "", **({"warning": shown["warning"]} if shown.get("warning") else {})}]
     return place
 
 
@@ -6381,6 +6407,8 @@ def accounts(v, now=None):
     shown = v.get("shown")
     if shown:
         rows = [row(shown["title"], shown.get("text") or "", icon=ok, lines=0)]
+        if shown.get("warning"):
+            rows.append(row("Warning", shown["warning"], icon=["dialog-warning-symbolic", "warn", ""], lines=0))
         if shown.get("value"):
             rows.append(row(shown["value"], shown.get("note") or "", copy=True, lines=0,
                             buttons=[button("Copy", "copy:" + shown["value"], icon="edit-copy-symbolic")]))
@@ -6461,8 +6489,8 @@ def accounts(v, now=None):
                                "ask": ["Delete the account %s?" % p["name"], " ".join(filter(None, (
                                    last, "Its person can no longer log in anywhere. Their files in Nextcloud or Forgejo stay.", LOSES))) + warning, "Delete"]}]))
     if v.get("available") and not v.get("waits"):
-        parts.append(group("Accounts", rows or [row("No accounts yet", "New account…, or an invite code for a person to sign up",
-                                                    lines=0)],
+        none = [] if v.get("error") else [row("No accounts yet", "New account…, or an invite code for a person to sign up", lines=0)]
+        parts.append(group("Accounts", rows or none,        # (no answer: nobody knows that there are none)
                            # (one blue button: Accept where someone waits, else New account)
                            buttons=[button("Invite code…", "accounts:invite", "flat"),
                                     button("New account…", "accounts:new", "flat" if waiting or jwaiting or pwaiting else "suggested")]))

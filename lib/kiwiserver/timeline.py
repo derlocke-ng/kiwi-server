@@ -189,6 +189,8 @@ def _logged(e):
     if a == "unlock" and e.get("pc_unlock"):
         what = "Requested disk unlock"
     info = (said or {}).get("info") or ""
+    if auditwords.link_outcome(e):
+        detail = said["line"]
     if a in SSH and e.get("user") == "SSH key" and e.get("key"):    # (nobody's name: which key it was)
         detail = "Key %s" % e["key"]
         info = detail + "."

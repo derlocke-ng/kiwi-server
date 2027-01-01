@@ -821,7 +821,8 @@ class TestItWaits(Two):
 class TestAnOffboarding(Two):
     """Carla, an admin with a controller, is being offboarded on papaya when quince takes over: only the machine that is the
     control node now goes on with it (offboard.py)."""
-    PEOPLE = [{"name": [n], "displayname": [n.title()], "memberof": ["admins@id.gate.example"]} for n in ("anna", "carla")]
+    PEOPLE = [{"name": [n], "displayname": [n.title()], "memberof": ["admins@id.gate.example"], "uuid": [2 * i + "-1111-4111-8111-111111111111"]}
+              for n, i in (("anna", "aaaa"), ("carla", "cccc"))]
 
     def accounts_of(self, c):
         """The accounts app and the jobs of `c` as stand-ins: what was asked of it, [(action, state)] of its jobs."""

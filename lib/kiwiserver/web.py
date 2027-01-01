@@ -565,6 +565,7 @@ title="A machine, an area, an app, a service, a setting, or something to do"></l
 
 STEP = """{% macro step(m, tok) %}{% set actions = system(m.target).actions %}<div class="card"><div class="row"><strong>{{ m.name }}</strong>
 <span class="muted">{{ kind(m.role, m.standby_of) }}</span></div>
+{% if m.media and m.media_deletion %}<p>{{ m.media_deletion }}</p>{% endif %}
 {% if m.phase == "build" and m.media_wrong %}<p>{{ without_media(m) }}</p>{% endif %}
 {% if m.moving %}{% set mv = moving_words(m) %}<p{% if mv[2] %} class="bad"{% endif %}><strong>{{ mv[0] }}</strong></p><p>{{ mv[1] }}</p>
 {% if mv[2] %}<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="apply"><input type="hidden" name="host" value="{{ m.name }}">
@@ -945,6 +946,7 @@ After 24 hours it sets a new network password and recovery key. A second admin c
 {% elif machines|selectattr("state", "in", ["restarting", "off"])|list %}<div class="banner ok">Nothing is wrong. {{ machines|selectattr("state", "in", ["restarting", "off"])|list|length }} restarting or switched off.</div>
 {% else %}<div class="banner ok">{{ "All " ~ machines|length ~ " machines are OK" if machines|length != 1 else "The machine is OK" }}</div>{% endif %}
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
+{% for line in link_notices %}<div class="list"><div class="row"><span class="rt">Reset link</span><span class="ra muted">{{ line.text }}</span></div></div>{% endfor %}
 {% if stats %}<div class="stats">{% for x in stats %}<a class="stat" href="{{ x.href }}"><span class="lbl">{{ x.label }}</span>
 <b class="{{ x.level }}">{{ x.value }}{% if x.of is defined %}<small> of {{ x.of }}</small>{% endif %}</b><span class="cap">{{ x.caption }}</span></a>{% endfor %}</div>{% endif %}
 {% if masters %}<h2>Masters{{ info("Every machine and device has the same VPN address on both masters. When one is unreachable, the other carries the network.") }}</h2>
@@ -1103,6 +1105,7 @@ without your VPN. <a href="/access#tor">Onion services and client authorization<
 {% elif media %}<div class="card"><p><b>Its install media</b> ({{ (media / 1048576)|round|int }} MB): write them to a USB stick (balenaEtcher,
 Rufus, GNOME Disks) and start {{ d.name }} from it. It installs its operating system on an encrypted disk (its LUKS password is asked at the install)
 and is enrolled at its first start, once, within 14 days.</p>
+{% if media_deletion %}<p>{{ media_deletion }}</p>{% endif %}
 <div class="actions"><a class="btn primary" href="/desktops/{{ d.name }}/media">Fetch install media</a>
 <form class="inline" method="post" action="/desktops/{{ d.name }}/media-drop">{{ tok }}<button>Remove install media</button></form></div></div>{% endif %}
 {% if takes %}<div class="actions"><form class="inline" method="post" action="/desktops/{{ d.name }}/update">{{ tok }}<button title="OS update, now: rpm-ostree or apt">Update OS</button></form>
@@ -2037,7 +2040,7 @@ it: for one that is lost, or seen by someone.</p>
 <nav class="tabs small">{% for k, label in show_filters %}<a href="?show={{ k }}"{% if k == show %} class="on"{% endif %}>{{ label }}</a>{% endfor %}</nav>
 {{ waiting }}
 {% for day, items in days %}<h2>{{ day }}</h2><div class="list">{% for i in items[:150] %}<div class="row"><span class="rt">
-{% if i.job %}<a href="/jobs/{{ i.job }}">{{ i.what }}</a>{% elif i.info == i.action ~ "." %}{{ i.info }}{% else %}{{ i.what }}{% endif %} {{ i.hosts|join(", ") }}{% if badge(i) %} <span class="state {{ i.state }}">{{ badge(i) }}</span>{% endif %}</span>
+{% if i.job %}<a href="/jobs/{{ i.job }}">{{ i.what }}</a>{% elif i.info == i.action ~ "." %}{{ i.info }}{% else %}{{ i.what }}{% endif %} {{ i.hosts|join(", ") }}{% if i.action in ("accounts: link", "accounts: public link", "accounts: create", "accounts: public create") %}<small>{{ i.detail }}</small>{% endif %}{% if badge(i) %} <span class="state {{ i.state }}">{{ badge(i) }}</span>{% endif %}</span>
 <span class="ra muted small">{{ clock(i) }}{% if i.who %} · {{ i.who }}{% endif %}</span></div>{% endfor %}</div>
 {% else %}<p class="muted">Nothing of this kind since the secret store was last opened.</p>{% endfor %}
 <div class="actions"><form class="inline" method="post" action="/lock"
@@ -2134,7 +2137,7 @@ People sign up at <a href="https://{{ id_host }}/join" target="_blank" rel="noop
 {% if shown %}<div class="banner ok">{{ shown.title }}</div><div class="card"><p>{{ shown.text }}</p>
 {% if shown.value %}<p><code style="font-size:1rem;word-break:break-all">{{ shown.value }}</code>
 <button type="button" onclick="navigator.clipboard.writeText('{{ shown.value }}');this.textContent='Copied'">Copy</button></p>{% endif %}
-<p class="muted small">{{ shown.note }}</p>{% if shown.job %}<a class="btn" href="/jobs/{{ shown.job }}">Open job</a>{% endif %}</div>{% endif %}
+{% if shown.warning %}<p class="warn">{{ shown.warning }}</p>{% endif %}<p class="muted small">{{ shown.note }}</p>{% if shown.job %}<a class="btn" href="/jobs/{{ shown.job }}">Open job</a>{% endif %}</div>{% endif %}
 {% if not available %}<div class="card"><p>No machine runs the accounts app yet. Add <code>accounts</code> to a machine's apps
 (its Settings), then Apply it.</p></div>{% else %}
 <div class="stats"><div class="stat"><span class="lbl">Accounts</span><b>{{ people|length }}</b></div>
@@ -2173,11 +2176,11 @@ onsubmit="return confirm({{ ('Remove ' ~ p.name ~ ' from admins?' ~ remove_admin
 <input type="hidden" name="name" value="{{ p.name }}"><input type="hidden" name="note" value="{{ 'off' if p.admin else 'on' }}">
 <button title="An admin of Forgejo, Nextcloud, Immich and Paperless, from the next login there">{{ "Admin · Revoke" if p.admin else "Make admin" }}</button></form></td>
 <td style="white-space:nowrap"><a class="btn" href="/accounts/display/{{ p.name }}">Display name…</a>
-<form class="inline" method="post" action="/accounts/link">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Reset link</button></form>
+<a class="btn" href="/accounts/link/{{ p.name }}">Reset link</a>
 <form class="inline" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="export"><input type="hidden" name="at" value="{{ p.name }}"><button>Download their data</button></form>
 <form class="inline" method="post" action="/accounts/delete" onsubmit="return confirm('Delete the account {{ p.name }}? Its person can no longer log in anywhere. Their public links close, and what they shared in Nextcloud stops for colleagues too.' + {{ remove_admin.get(p.name, '') | tojson | forceescape }})">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Delete</button></form>
 <form class="inline" method="post" action="/accounts/erase/list">{{ tok }}<input type="hidden" name="name" value="{{ p.name }}"><button>Erase everywhere…</button></form></td></tr>{% endfor %}</tbody></table></div>
-{% else %}<p class="muted">No accounts yet.</p>{% endif %}
+{% elif not error %}<p class="muted">No accounts yet.</p>{% endif %}
 <form class="row" method="post" action="/accounts/erase/list" style="justify-content:flex-start;align-items:flex-end">{{ tok }}
 <div><label for="erase-name">Erase someone deleted before{{ info("Delete takes the account only: their files, documents and photos stay in the apps. This finds them by the account's name.") }}</label>
 <input id="erase-name" name="name" pattern="[a-z][a-z0-9_-]{1,31}" placeholder="their account's name" required></div>
@@ -3302,7 +3305,7 @@ def make_app(control: Control):
         if rule == maymod.WATCH:            # its watch token is no login: the controller it belongs to may read
             auth = request.headers.get("authorization") or ""
             who = control.watch_of(auth[7:]) if auth.startswith("Bearer ") else None
-            if who and not may_watch(who) and not control.cred_reset().odd(who):        # (that one is for every controller)
+            if who and not may_watch(who) and not control.cred_reset().odd(who) and not control.link_notices(who):
                 raise Refused("read", control.role_of(who, controller=True, watch=True))
             return
         if maymod.frozen(request.method, getattr(route, "path", ""), request.path_params) and control.cred_reset().waits() and asking(request):
@@ -4126,7 +4129,7 @@ def make_app(control: Control):
                         "stops": h.get("stops") or "", "stops_line": h.get("stops_line") or "", "parts_table": h.get("parts_table") or [],
                         "runbook": h.get("runbook") or [],
                         "story": (s or {}).get("story") or "", "seen": (s or {}).get("answered") or 0,       # its last answer
-                        "media": 0 if media["outdated"] else media["size"],
+                        "media": 0 if media["outdated"] else media["size"], "media_deletion": media.get("deletion", ""),
                         "media_old": media["outdated"], "media_wrong": media["outdated"] and media["state"] == "none",
                         "on_done": (h.get("on_done") or "poweroff") if systems.get(h.get("target")).media.RECORDED else "",     # (a board: none)
                         "known": bool(s), "state": (s or {}).get("state") or "unknown",
@@ -5782,7 +5785,7 @@ def make_app(control: Control):
                     newer=to_update(ms, _info), stats=stats(ms, devs), wide=picture(ms, len(devs), 4, (_info or {}).get("linked")),
                     narrow=picture(ms, len(devs), 1, (_info or {}).get("linked")), silent=silent, now=time.time(),
                     error=st.get("error"), looking=control.looking, presets=setupmod.PRESETS, gone=control.gone(),
-                    emergencies=control.emergencies(),
+                    emergencies=control.emergencies(), link_notices=control.link_notices(user(request), token=request.cookies.get(COOKIE)),
                     leftover=control.leftover_places())
 
     @app.get("/ack")
@@ -6279,8 +6282,7 @@ def make_app(control: Control):
         if not m:
             return RedirectResponse("/desktops/" + urllib.parse.quote(name), status_code=303)
         control.audit(user(request), "install media fetched", hosts=[name], address=address(request))
-        return FileResponse(m[0], media_type="application/x-iso9660-image", filename=os.path.basename(m[0]),
-                            headers={"Cache-Control": "no-store"})
+        return media_send(request, m[0], control.media_sum(m[0]), MEDIA_TYPES["iso"])[0]
 
     # ---- Add machine, install media and hosting providers for Kiwi (the Android app) -----------------------
     # The page's flow as JSON, on the page's own functions: the same steps (addflow), the same fields, the same
@@ -6860,7 +6862,9 @@ def make_app(control: Control):
         conf = os.path.join(control.fleet_dir, "secrets", "devices", name + ".conf")
         agent = str(f.get("agent") or "0")
         from . import clientiso
-        kw.setdefault("media", (control.media(name) or (None, 0))[1])
+        state = control.media_state(name, desktop=True)
+        kw.setdefault("media", state["size"])
+        kw["media_deletion"] = state.get("deletion", "")
         kw.setdefault("media_old", control.media_outdated(name))
         inst = control.desk_install_now(name)
         sysname = dict(clientiso.LABELS).get(inst["system"], inst["system"])
@@ -6874,7 +6878,7 @@ def make_app(control: Control):
                  "links": links, "added": machtable.added_mode(conf), "install": inst,
                  "exit": machtable.desk_exit(f, machtable.masters_in_use(_info)), "locked": control.locked(),
                  "masters": len(machtable.masters_in_use(_info)),
-                 "orders": orders if tab == "history" else [], "media": kw.get("media") or 0, "media_old": kw["media_old"]}
+                 "orders": orders if tab == "history" else [], "media": kw.get("media") or 0, "media_old": kw["media_old"], "media_deletion": kw["media_deletion"]}
             luks = control.desk_luks(name) if allowed(request, "secrets") else None
             v.update(luks=desk_shown(request, name, luks[0]) if luks and tab == "overview" else None, luks_waits=bool(luks) and not luks[1],
                      luks_kept=bool(luks and luks[0]))
@@ -9427,6 +9431,8 @@ def make_app(control: Control):
                 acts += install
         else:
             return None                             # set up, or a machine the fleet file no longer names
+        if m["media"] and m.get("media_deletion"):
+            text = m["media_deletion"] + "\n" + text
         if ph == "build" and m.get("media_wrong"):
             text = installmod.MAKE_AGAIN + " " + text
         return dict({"machine": name, "role": m["role"], "standby_of": m["standby_of"], "phase": ph, "title": title,
@@ -9656,6 +9662,7 @@ def make_app(control: Control):
             except KiwiError as e:
                 public["error"] = str(e)
         return {"available": available, "people": sorted(people, key=lambda p: p["name"]), "invites": invites,
+                "unreachable": control.unreachable(people),
                 "waiting": [r for r in requests if r.get("state") == "waiting"], "jabber": jabber, "public": public, "error": error,
                 "offboarding": control.offboarding().under_way(), "waits": waits, "access": control.people_access(),
                 "mode": control.network_mode(), "emergency_only": control.password_emergency(), **control.recovery_warnings(people)}
@@ -9735,6 +9742,17 @@ def make_app(control: Control):
         if not user(request):
             return login_page()
         return shared_place(request, "/accounts", uimod.account_new_place("public" if public else ""))
+
+    @app.get("/accounts/link/{name}")
+    def account_link_page(request: Request, name: str, public: str = ""):
+        if not user(request):
+            return login_page()
+        if not scimmod.NAME.fullmatch(name):
+            return went(request, "/accounts", error="Choose an account.")
+        is_public = public == "1"
+        people = [] if is_public else [p for p in control.persons().accounts() or [] if p["name"] == name]
+        unreachable = not people or name in control.unreachable(people)
+        return shared_place(request, "/accounts", uimod.account_link_place(name, is_public, unreachable))
 
     @app.get("/accounts/display/{name}")
     def account_display_page(request: Request, name: str):
@@ -10040,13 +10058,17 @@ def make_app(control: Control):
         return RedirectResponse("/jobs/%s" % jid, status_code=303)
 
     def reset_shown(answer, what="create", public=False):
-        return {"title": ("The public account %s" if public else "The account %s") % answer["name"] if what == "create"
-                else "A reset link for %s" % answer["name"],
+        if what == "link":
+            warning = answer.get("warning")
+            return {"title": "Reset link", "value": answer["link"],
+                    "text": uimod.link_for(answer["name"]), "note": uimod.LINK_NOTE,
+                    **({"warning": warning} if warning else {})}
+        return {"title": ("The public account %s" if public else "The account %s") % answer["name"],
                 "value": answer["link"], "text": "Give this reset link to the person so they can set a password or passkey.",
                 "note": "It works for a day, once. Nobody else should see it.%s" % (
                     " " + uimod.used_text(answer["used"]) if answer.get("used") else "")}
 
-    def accounts_act(what, u, hint="", name="", note="", uses=1, days=14, display=""):
+    def accounts_act(what, u, hint="", name="", note="", uses=1, days=14, display="", tell=True):
         """One of the Accounts page's buttons, for the page and for a controller: {} when done, or what
         to show once (a code, a link: title, value, text, note). KiwiError says why not."""
         if what.startswith("jabber-"):
@@ -10083,7 +10105,13 @@ def make_app(control: Control):
             control.accounts("update", name, addone.account_display(display) or name, user=u)
             return {}
         if what in ("create", "link"):
-            answer = control.create_account(name, display, u, public) if what == "create" else control.accounts(what, name.strip().lower(), *pub, user=u)
+            if what == "create":
+                answer = control.create_account(name, display, u, public)
+            else:
+                name = name.strip().lower()
+                if not scimmod.NAME.fullmatch(name):
+                    raise KiwiError("Choose an account.")
+                answer = control.accounts("link", name, *pub, *([] if tell else ["--no-tell"]), user=u)
             if not (answer or {}).get("link"):
                 raise KiwiError("%s no reset link yet. Choose Reset link again in a minute." % (
                     "The account %s is made, but there is" % name.strip().lower() if what == "create" else "There is"))
@@ -10186,7 +10214,8 @@ def make_app(control: Control):
 
     @app.post("/accounts/{what}")
     def accounts_do(request: Request, what: str, hint: str = Form(""), name: str = Form(""), note: str = Form(""),
-                    uses: int = Form(1), days: int = Form(14), last: str = Form(""), csrf: str = Form(""), display: str = Form("")):
+                    uses: int = Form(1), days: int = Form(14), last: str = Form(""), csrf: str = Form(""), display: str = Form(""),
+                    choice: str = Form(""), tell: str = Form("")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -10195,7 +10224,8 @@ def make_app(control: Control):
                 if sign_on_view(name.strip(), note.strip())["users"]:
                     return RedirectResponse("/accounts/sign-on/%s/%s" % (name.strip(), note.strip()), status_code=303)
         try:
-            shown, said = accounts_done(what, u, name, note, last=last == "1", hint=hint, uses=uses, days=days, display=display)
+            shown, said = accounts_done(what, u, name, note, last=last == "1", hint=hint, uses=uses, days=days, display=display,
+                                        tell=choice != "1" or tell.lower() not in ("", "0", "false", "off"))     # (Kiwi sent "true" back)
         except KiwiError as e:
             return accounts_page(request, error=str(e))     # (drawn anew: its question names the last admin of now)
         if shown and not shown.get("value"):        # (nothing to copy: a sentence, which Kiwi gets too)
@@ -10228,6 +10258,7 @@ def make_app(control: Control):
     async def api_accounts_do(request: Request):
         """{op, name, display, role, hint, note, uses, days} -> {done, shown}: the Accounts page's buttons (invite, accept,
         deny, revoke, create, update, link, delete, role (`note`: admin, operator, viewer or none), admins, games, connect; jabber-invite, jabber-accept …).
+        For link, `tell` is a boolean and defaults to true.
         `display` is optional on create, required on update. An empty display uses the account name.
         `shown` is a code or a password link, given this once; `said` what was done, where nothing is shown."""
         who = bearer(request)
@@ -10243,6 +10274,8 @@ def make_app(control: Control):
             uses, days = int(body.get("uses") or 1), int(body.get("days") or 14)
         except (TypeError, ValueError):
             return JSONResponse({"error": "uses and days are numbers"}, status_code=400)
+        if not isinstance(body.get("tell", True), bool):
+            return JSONResponse({"error": "Choose true or false for tell."}, status_code=400)
         if body["op"] == "import":          # {csv}: people from a CSV file; their links shown once
             try:
                 people = await run_in_threadpool(control.accounts_import, str(body.get("csv") or ""), who)
@@ -10266,7 +10299,7 @@ def make_app(control: Control):
                     raise KiwiError("Enter a display name.")
                 shown, said = accounts_done(body["op"], who, str(body.get("name") or ""), str(body.get("note") or ""),
                                             last=body.get("last") is True, hint=str(body.get("hint") or ""), uses=uses, days=days,
-                                            display=body.get("display", ""))
+                                            display=body.get("display", ""), tell=body.get("tell", True))
         except KiwiError as e:
             return JSONResponse(dict({"error": add_error(request, e)}, **created_fields(request),
                                      **({"reason": e.name} if getattr(e, "name", None) else {})), status_code=400, headers={"Cache-Control": "no-store"})
@@ -12312,7 +12345,9 @@ def make_app(control: Control):
                 "signup-deny": {"post": "/accounts/%sdeny" % kind, "fields": {"hint": host}},
                 "invite-revoke": {"post": "/accounts/%srevoke" % kind, "fields": {"hint": host}},
                 "invite-make": {"post": "/accounts/%sinvite" % kind},
-                "account-new": {"post": "/accounts/%screate" % kind}, "account-import": {"post": "/accounts/import"}, "account-link": {"post": "/accounts/%slink" % kind, "fields": {"name": host}},
+                "account-new": {"post": "/accounts/%screate" % kind}, "account-import": {"post": "/accounts/import"},
+                "account-link": {"href": "/accounts/link/%s%s" % (host, "?public=1" if kind else "")},
+                "account-link-make": {"post": "/accounts/%slink" % kind, "fields": {"name": host, "choice": "1"}},
                 "account-display": {"href": "/accounts/display/%s" % host},
                 "account-update": {"post": "/accounts/update", "fields": {"name": host}},
                 "account-disable": {"post": "/accounts/%sdisable" % kind, "fields": dict({"name": host}, **last)},
@@ -13632,7 +13667,9 @@ def make_app(control: Control):
         ones, admin, theirs = control.join_logins, role(request) == "admin", bool(controller)
         # (one with a controller invite, Control.join_approval: any admin's controller answers it, the page shows it)
         invited = [dict(w, person="", kind="", can=["allow", "refuse"] if theirs else []) for w in control.joining()] if admin else []
-        return {"waiting": sorted(invited + ones.waiting(name, theirs, person), key=lambda w: w["since"]),
+        notices = control.link_notices(name, token=request.cookies.get(COOKIE)) if person else []
+        return {**({"odd": notices} if notices else {}),
+                "waiting": sorted(invited + ones.waiting(name, theirs, person), key=lambda w: w["since"]),
                 "joined": ones.joined(name, theirs, person, admin), "stopped": ones.stopped(person, admin)}
 
     def join_answer(request, what, name, fingerprint=""):
@@ -13772,7 +13809,8 @@ def make_app(control: Control):
         if not maymod.allows(control.role_of(who, controller=True, watch=True), "read"):
             # (a role that ran out, or none: a credential reset is said to every controller. One that waits for its person hears of its own
             # place on the VPN besides, never of the network's machines)
-            out = {"waiting": [], "waiting_pcs": [], "down": [], "emergencies": [], "odd": control.cred_reset().odd(who), "joining": [], "restarted": []}
+            out = {"waiting": [], "waiting_pcs": [], "down": [], "emergencies": [], "odd": control.cred_reset().odd(who) + control.link_notices(who),
+                   "joining": [], "restarted": []}
             device = (request.query_params.get("device") or "").strip().lower()
             if device and may_watch(who) and (control.own_device(who) or {}).get("name") == device:
                 await run_in_threadpool(vpn_said, out, who, device)

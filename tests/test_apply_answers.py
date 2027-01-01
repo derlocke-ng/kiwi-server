@@ -604,8 +604,9 @@ class TestTheCommand(tk.Base):
 
     def test_the_control_nodes_own_machine_too(self):
         told = applyask.shell(applyask.parse("without-backup:immich"))
-        for follow in (False, True):
-            self.assertIn("KIWI_NO_BACKUP_FOR=immich", cli.self_apply(role=told + cli.run_role(), follow=follow))
+        with mock.patch.object(remote, "unit_text", lambda script: script):
+            for follow in (False, True):
+                self.assertIn("KIWI_NO_BACKUP_FOR=immich", cli.self_apply(role=told + cli.run_role(), follow=follow))
 
 
 class TestThePage(tk.WebBase):

@@ -147,7 +147,7 @@ esac
                         answer = json.loads(r.stdout)
                         self.assertIs(answer.pop("strong"), second or status == totp)
                         self.assertRegex(answer.pop("factors"), r"^[0-9a-f]{64}$" if status or "passkeys:" in who else "^$")
-                        self.assertEqual(answer, {"name": "mira", "second_factor": second,
+                        self.assertEqual(answer, {"name": "mira", "account_id": "", "second_factor": second,
                                                   "required": everyone != "any" or who == admin and admins == "mfa",
                                                   "credential": "9cd012d8-6118-4a97-b2da-681b51a39137" if status else ""})
 
@@ -179,8 +179,12 @@ esac
             after = login(totp, *keys)
             self.assertTrue(after["strong"])
             self.assertNotEqual(after["factors"], before["factors"])
-            made = subprocess.check_output(["sh", "-s", "reset", "mira"], text=True, input=script, env=dict(os.environ, KIWI_ACCOUNTS_LOCK="1"))
+            ident = "11111111-2222-3333-4444-555555555555"
+            made = subprocess.check_output(["sh", "-s", "reset", "mira"], text=True, input=script,
+                                           env=dict(os.environ, KIWI_ACCOUNTS_LOCK="1", WHO=admin + "\nuuid: " + ident))
             self.assertIn("token=abc", json.loads(made)["link"])
+            self.assertEqual(json.loads(made)["account_id"], ident)
+            self.assertEqual(login(totp, "uuid: " + ident)["account_id"], ident)
             self.assertRegex(links.read_text(), r"^mira \d+\n$")
             self.assertAlmostEqual(int(links.read_text().split()[1]), time.time() + 86400, delta=60)
             self.assertEqual(login(totp, *keys)["factors"], "")
@@ -252,7 +256,10 @@ class Checklist(SwitchBase):
         self.assertIn("accounts app", data["missing"])
         self.assertEqual(data["html"].count("Reset link"), 2)
         for name in ("jonas", "mira"):
-            self.assertIn('value="%s"' % name, data["html"])
+            self.assertIn('href="/accounts/link/%s"' % name, data["html"])
+            form = self.ask("/accounts/link/" + name)[1]
+            self.assertIn('name="name" value="%s"' % name, form)
+            self.assertIn("Tell the person", form)
         gate.set()
         data = tk.eventually(self.shown, lambda d: "accounts app" not in d["missing"])
         self.assertEqual(data["missing"], ["second factor", "secret store", "recovery key"])

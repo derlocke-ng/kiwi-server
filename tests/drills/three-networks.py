@@ -540,7 +540,8 @@ def person(n, name, role="", second="yes", by=""):
     if "exists already" in text(pg):         # (made in a run before)
         pg.goto(SITE + "/accounts")
         pg.wait_for_timeout(1000)
-        presses(pg, "form[action='/accounts/link']:has(input[value='%s']) button" % name)
+        presses(pg, "a[href='/accounts/link/%s']" % name)
+        presses(pg, pg.get_by_role("button", name="Make link"))
     link = re.search(r"https://id\.[^\s<\"']+reset[^\s<\"']*", pg.content())
     if not say(bool(link), "%s has an account and a reset link" % name):
         print("    ", said(pg))

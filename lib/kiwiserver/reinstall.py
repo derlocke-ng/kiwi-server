@@ -304,9 +304,10 @@ def wait_proven(address, user, nums, login, work, seconds, name, sleep=time.slee
 def pin(path, addresses, keys, port=22):
     """These host keys and no others for those addresses, from now on."""
     names = [n for a in dict.fromkeys(addresses) for n in [a] + (["[%s]:%d" % (a, port)] if port != 22 else [])]
-    old = util.read_text(path).splitlines() if os.path.isfile(path) else []
-    lines = [ln for ln in old if not set(names) & set((ln.split(None, 1) or [""])[0].split(","))]
-    util.write_text(path, "\n".join(lines + ["%s %s" % (n, k) for n in names for k in keys]) + "\n", 0o600)
+    with remote.writing(path):
+        old = util.read_text(path).splitlines() if os.path.isfile(path) else []
+        lines = [ln for ln in old if not set(names) & set((ln.split(None, 1) or [""])[0].split(","))]
+        util.write_text(path, "\n".join(lines + ["%s %s" % (n, k) for n in names for k in keys]) + "\n", 0o600)
 
 
 # ---- the temporary system ----
@@ -464,7 +465,7 @@ def reachable(server, client):
     return sorted(out, key=lambda x: x[0])[0][1]
 
 
-def start(client, host, server, iso_path, sha256, say, check, check_provider, begun, at):
+def start(client, host, server, iso_path, sha256, say, check, check_provider, begun, at, release):
     """The server the person picked, erased with a stock system of the provider, then its own installer in RAM on it. `begun` writes
     the record of the install. `at` says how far it came: {} nothing asked for yet, else {stage: …, made: what costs money besides}."""
     sid = server["id"]
@@ -504,6 +505,7 @@ def start(client, host, server, iso_path, sha256, say, check, check_provider, be
         say("its SSH host key is proven: copying the install media (%d MB)" % mib)
         _copy(opts, tgt, iso_path)
         check()
+        release()
         say("starting the installer from RAM")
         run = os.path.join(work, "run.sh")
         util.write_text(run, RUN_SH, 0o600)
@@ -526,11 +528,11 @@ def left(client, sid, at):
 
 
 def install(client, host, server, iso_path, sha256, say, begun, check=lambda: None, check_provider=lambda restore=None: None,
-            sleep=time.sleep, clock=time.monotonic):
+            sleep=time.sleep, clock=time.monotonic, release=lambda: None):
     """The whole install, until the installed system has proven its SSH host key: its address."""
     sid, at = server["id"], {}
     try:
-        start(client, host, server, iso_path, sha256, say, check, check_provider, begun, at)
+        start(client, host, server, iso_path, sha256, say, check, check_provider, begun, at, release)
         until = clock() + RAM_WAIT
         while client.state(sid) != "off":
             if clock() > until:

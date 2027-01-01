@@ -109,7 +109,7 @@ def _ago(seconds):
 
 
 def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unlock=None, point=None, last=None,
-         words=None, site=None, reached=None, provider=None):
+         words=None, site=None, reached=None, provider=None, unlocking=()):
     """One look. `kinds`: {machine: "master"|"node"} for the machines that have their role;
     `said`: {machine: bool} whether it answered just now; `state`: the fleet's state, changed
     in place (`gone`: since when, `acted`: when); `restart(name)` does a power cycle and may
@@ -169,6 +169,8 @@ def step(fleet, kinds, said, state, now, restart, where=None, locked=None, unloc
         if not (locked or {}).get(name):
             del since_wait[name]
     for name, kind in kinds.items():
+        if name in unlocking:
+            continue
         if (locked or {}).get(name):            # there, but its disk waits: not gone
             gone.pop(name, None)
             since_wait.setdefault(name, now)

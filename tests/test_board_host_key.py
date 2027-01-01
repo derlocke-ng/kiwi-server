@@ -93,6 +93,26 @@ class BoardKey(server.StoreBase):
             self.trust()
         self.assertEqual(util.read_text(self.known), before)
 
+    def test_two_commands_at_once_lose_no_line(self):
+        util.write_text(self.known, "fig %s\n" % self.image)
+        for change, left in ((lambda: remote.replace_key(["fig"], self.image, self.own), ["fig " + self.own]),
+                             (lambda: remote.forget(["fig"]), []),
+                             (lambda: remote.same_key(self.h, "fig"), None)):
+            util.write_text(self.known, "fig %s\n" % self.image)
+            with self.subTest(left=left):
+                with remote.writing():
+                    other = threading.Thread(target=change)
+                    other.start()
+                    other.join(0.3)
+                    self.assertTrue(other.is_alive())
+                    with open(self.known, "a", encoding="utf-8") as f:
+                        f.write("lime %s\n" % self.other)
+                other.join(20)
+                got = util.read_text(self.known).splitlines()
+                self.assertIn("lime " + self.other, got)
+                if left is not None:
+                    self.assertEqual([x for x in got if not x.startswith("lime")], left)
+
     def test_a_first_setup_is_left_alone(self):
         self.record((self.lan, self.image))
         before = util.read_text(self.known)

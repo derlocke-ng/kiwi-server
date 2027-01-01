@@ -298,6 +298,14 @@ def _filled(text, words):
     return out[:1].upper() + out[1:] if text.startswith("{") and not text.startswith(("{host}", "{name}")) and " " in words[named[0]] else out
 
 
+def link_outcome(e):
+    if e.get("what") in ("accounts: link", "accounts: public link", "accounts: create", "accounts: public create") and "told" in e:
+        name = e.get("name")
+        if isinstance(name, str) and 0 < len(name) <= 40:
+            return "%s was told." % name if e["told"] else "%s was not told." % name
+    return ""
+
+
 def said(e):
     """{title, line, info, named} of an entry of audit.jsonl, `named`: the machine stands in them already. None: a
     sentence without words of its own."""
@@ -308,6 +316,6 @@ def said(e):
         if m:
             words = {str(i): str(g or "") for i, g in enumerate(m.groups())}
             words.update(host=listed(hosts, 24), name=str(e.get("name") or "") if len(str(e.get("name") or "")) <= 40 else "")
-            return {"title": _filled(title, words) or title.replace("{host}", "A device"), "line": _filled(line, words),
+            return {"title": _filled(title, words) or title.replace("{host}", "A device"), "line": link_outcome(e) or _filled(line, words),
                     "info": _filled(info, words), "named": "{host}" in title + line}
     return None

@@ -539,6 +539,17 @@ class TestNames(unittest.TestCase):
         self.assertEqual(util.said(err.getvalue()).names, ("one-sided-kept",))
         self.assertIn("Only here: 1 file in the secret store. Remove again", err.getvalue())
 
+    def test_link_unsent(self):
+        """A reset link made over SSH: nobody told the person, and the app says so beside the link."""
+        with open(self.path, "w") as f:
+            f.write(FLEET + "  mango:\n    role: node\n    network: {dhcp: false, address: 192.168.1.30/24, gateway: 192.168.1.1}\n"
+                    "    node: {modules: [reverse-proxy, accounts], vpn: false}\n")
+        for reply, names in ((b'{"name": "bert", "link": "https://id.home/x"}', ("link-unsent",)), (b"", ())):
+            with self.subTest(reply=reply), mock.patch("kiwiserver.remote.reach", return_value="mango"), \
+                    mock.patch("kiwiserver.remote.run", return_value=reply):
+                rc, out, err = self.run_cli("accounts", self.path, "link", "bert", "--to", "mango")
+            self.assertEqual((rc, err.names), (0, names), err)
+
     def test_controllers_changed(self):
         """What came from the synced folder lets somebody new open the secret store, or left somebody out: the app says so."""
         def said(what, *args):

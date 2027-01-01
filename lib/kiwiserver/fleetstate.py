@@ -21,7 +21,7 @@ import time
 from . import providers, util
 
 # Only the keeper sets VPN group times and records zone and disk checks from signed reports.
-HERE_ONLY = ("unlock_groups", "zones_held", "luks_tried")
+HERE_ONLY = ("unlock_groups", "zones_held", "luks_tried", "unlock_restarts")
 NOT_RESTORED = HERE_ONLY + ("boot_ssh",)
 
 FILE = ".kiwi-state.json"
@@ -63,6 +63,13 @@ def read(fleet_dir, strict=False):
     return {}
 
 
+def _drop_restart_windows(state):
+    """A copy must not turn a single restart into a general unlock window."""
+    from . import unlock
+    for name in list(state.get("unlock_restarts") or {}):
+        unlock.end_restart(state, name)
+
+
 def restored(data, without=NOT_RESTORED):
     """A network backup's record (bytes), for the network made again from it: without the hours that a VPN group was Automatic for (Disk
     unlock). Somebody may have stopped them since that backup. And without what was seen of the machines' boot systems (unlock.BOOT_SSH):
@@ -72,6 +79,8 @@ def restored(data, without=NOT_RESTORED):
         state = json.loads(data)
     except ValueError:
         return data
+    if isinstance(state, dict) and "unlock_restarts" in without:
+        _drop_restart_windows(state)
     if not isinstance(state, dict) or not [1 for k in without if state.pop(k, None) is not None]:
         return data
     return (json.dumps(state, indent=1, sort_keys=True) + "\n").encode()
@@ -355,7 +364,10 @@ def take(fleet_dir, theirs, sent=0):
         if not _readable(theirs):
             raise util.KiwiError("Cannot read the control node's install and apply records.")
         left = outbox(fleet_dir)[sent:]
-        _write(fleet_dir, apply(copy.deepcopy(theirs), left))
+        state = copy.deepcopy(theirs)
+        _drop_restart_windows(state)
+        state.pop("unlock_restarts", None)
+        _write(fleet_dir, apply(state, left))
         _set_outbox(fleet_dir, left)
 
 

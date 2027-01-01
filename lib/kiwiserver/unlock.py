@@ -1172,7 +1172,7 @@ def pc_keys_left(fleet):
     clients = tangkeys.clients(fleet)
     if not clients:
         return []
-    have = _json_whole(fleet, CONTROLLER_KEYS_IN)
+    have = _json_at(fleet, CONTROLLER_KEYS_IN)
     pcs = [n for n in clients if have.get(PC_KEYS + n)]
     if not pcs:
         return []
@@ -2971,19 +2971,23 @@ def pc_lan(fleet, name, facts, folder):
 
 
 def send_pc_password(fleet, name, facts, folder):
-    """One SSH session, with only the boot pin and the network's confirmed identity.
-    Nothing from the remote command, even its last error, goes to a job log."""
+    """One SSH session, with only the boot pin and the network's confirmed identity. Nothing from the remote command, even its last
+    error, goes to a job log. "" when the boot system took the password, else what to say."""
+    silent = "%s does not answer over SSH. Type its LUKS password at its screen." % name
     from . import clientagent, config, pcboot
     address = pc_lan(fleet, name, facts, folder)
     host = fleet.pins().get(config.PC_BOOT_KEY % name) or ""
     if not address or not re.fullmatch(pcboot.PUBLIC, host) or facts.get("boot_ssh_key", host) != host:
-        return False
+        return silent
     identity = pc_identity(fleet, name)
     if not util.there(identity):
-        return False
-    password, _current = clientagent.disk_password_now(fleet, name, facts)
+        return silent
+    try:
+        password, _current = clientagent.disk_password_now(fleet, name, facts)
+    except KiwiError as e:
+        return str(e)
     if facts.get("disk") and clientagent.disk_sum(password) != facts["disk"]:
-        raise KiwiError("Type the LUKS password at the PC's screen.")
+        return "Type the LUKS password at the PC's screen."
     with tempfile.TemporaryDirectory() as work:
         path = os.path.join(work, "known_hosts")
         util.write_text(path, "kiwi-boot %s\n" % host, 0o600)
@@ -2996,7 +3000,9 @@ def send_pc_password(fleet, name, facts, folder):
             result = None
     if result is not None and _key_not_on_record(result):
         raise KiwiError("Another SSH host key answers at %s." % address)
-    return result is not None and result.returncode == 0
+    if result is None or result.returncode == 255:      # (255: ssh itself, not the command there)
+        return silent
+    return "%s did not open its disk over SSH. Type its LUKS password at its screen." % name if result.returncode else ""
 
 
 def _as_new_installation(host, address, port, runner):

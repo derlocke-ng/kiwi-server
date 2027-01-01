@@ -158,9 +158,10 @@ def _blob(pub_path):
 
 def pending(fleet, state=None):
     """The machines that still take the old keys, or [] when no rotation is under way."""
-    from . import unlock
     ssh = (state if state is not None else load(fleet)).get("ssh")
-    return [n for n in fleet.hosts if ssh and n not in ssh["done"]] + unlock.pc_keys_left(fleet)
+    if not ssh:
+        return []
+    return [n for n in fleet.hosts if n not in ssh["done"]]
 
 
 def _put_back(path):
@@ -327,7 +328,7 @@ def ssh(fleet, names=(), waive=(), why="", reach=None, say=util.say, runner=subp
             state["ssh"]["done"].append(n)
             say("%s: skipped (it keeps the old SSH key until it is installed anew)" % n)
     _save(fleet, state)
-    for n in (names or [m for m in pending(fleet, state) if m in fleet.hosts]):
+    for n in (names or pending(fleet, state)):
         if n not in fleet.hosts:
             raise KiwiError("no such machine: %s" % n)
         if n in state["ssh"]["done"]:
@@ -1334,8 +1335,8 @@ def overview(fleet, ms=None, unknown=()):
             waits = switch_waits(fleet, m, None, "", "") if e and not e.get("switched") else []
             masters.append({"name": m, "begun": e.get("begun"), "switched": e.get("switched"), "last": last.get("wireguard:" + m),
                             "cut_off": bool(e.get("put")), "switch_waits": [{"name": n, "why": why} for n, why in waits]})
-    from . import machinekey
-    return {"pending": pending(fleet, state), "last": last.get("ssh"), "seed_pending": seed_pending(fleet, state),
+    from . import machinekey, unlock
+    return {"pending": pending(fleet, state), "boot_pcs": unlock.pc_keys_left(fleet), "last": last.get("ssh"), "seed_pending": seed_pending(fleet, state),
             "machine_pending": machinekey.pending(fleet, state), "machine_last": last.get("machine-key"),
             "seed_last": last.get("seed"), "seed_desktops": seed_desktops(fleet.pins(), clientagent.names(fleet)),
             "seed_left": lacking_words(lacking(fleet, ms, unknown)) if ms is not None else [],
@@ -2157,10 +2158,13 @@ def waits_words(waits):
 def plan(fleet, control_ways=(), ms=None, unknown=(), disk_waits=None):
     """[(what, state, how)]: what a computer that managed this network could read, and how
     each is replaced. `unknown`: the machines whose settings do not resolve (resolve)."""
-    from . import clientagent, onion
+    from . import clientagent, onion, unlock
     state = load(fleet)
     last = state.get("last") or {}
     rows = []
+    pcs = unlock.pc_keys_left(fleet)
+    if pcs:                 # (the servers' rotation never waits for a PC that is off: its old key is kept for it alone)
+        rows.append(("Boot SSH of PCs", "the key from before: %s" % ", ".join(pcs), "the PC takes the new one by itself"))
     left = pending(fleet, state)
     if left:
         rows.append(("SSH keys of the machines", "under way: %s still on the old ones" % ", ".join(left), "rotate ssh"))

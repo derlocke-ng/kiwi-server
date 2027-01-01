@@ -83,15 +83,15 @@ class Keys(Desktop):
         for suffix in ("", ".pub"):
             os.replace(self.tmp + "/replacement" + suffix, path + suffix)
         self.report("boot_ssh on\nboot_ssh_keys " + digest)
-        self.assertEqual(rotate.pending(self.f), ["desk"])
+        self.assertEqual(unlock.pc_keys_left(self.f), ["desk"])
         self.assertEqual(util.read_bytes(unlock.pc_identity(self.f, "desk")), old)
-        state = {"ssh": {"started": "now", "done": list(self.f.hosts)}}
-        said = []
+        # A PC that is off holds up no rotation of the servers' keys: theirs ends, and the old one goes.
+        state = {"ssh": {"started": "now", "done": list(self.f.hosts), "keys": []}}
         with mock.patch.object(rotate, "begin", return_value=state), mock.patch.object(rotate, "_save"), \
                 mock.patch.object(rotate, "load", return_value=state), mock.patch.object(rotate, "finish") as finish:
-            self.assertEqual(rotate.ssh(self.f, say=said.append), ["desk"])
-            finish.assert_not_called()
-        self.assertIn("still on the old SSH keys: desk", " ".join(said))
+            self.assertEqual(rotate.ssh(self.f, say=lambda *_: None), [])
+            finish.assert_called_once()
+        self.assertEqual(rotate.pending(self.f), [])
 
     def test_wait_for_removal_even_before_the_first_status(self):
         self.report("agent 79")
@@ -112,10 +112,10 @@ class Keys(Desktop):
     def test_a_different_set_is_not_confirmation_of_a_profile(self):
         issued = self.profile()
         self.report("boot_ssh on\nboot_ssh_keys " + "e" * 64)
-        self.assertEqual(rotate.pending(self.f), ["desk"])
+        self.assertEqual(unlock.pc_keys_left(self.f), ["desk"])
         self.assertFalse(os.path.exists(unlock.pc_identity(self.f, "desk")))
         self.report("boot_ssh installed\nboot_ssh_keys " + hashlib.sha256(base64.b64decode(issued["boot_ssh_keys"])).hexdigest())
-        self.assertFalse(rotate.pending(self.f))
+        self.assertFalse(unlock.pc_keys_left(self.f))
 
     def test_in_place_key_change_invalidates_a_cached_profile(self):
         new = self.public("replacement")
@@ -124,7 +124,7 @@ class Keys(Desktop):
         for suffix in ("", ".pub"):
             shutil.copyfile(self.tmp + "/replacement" + suffix, path + suffix)
         self.assertEqual(base64.b64decode(self.profile()["boot_ssh_keys"]), (new + "\n").encode())
-        self.assertEqual(rotate.pending(self.f), ["desk"])
+        self.assertEqual(unlock.pc_keys_left(self.f), ["desk"])
 
     def test_old_identity_until_every_image_has_changed(self):
         self.profile()
@@ -135,18 +135,23 @@ class Keys(Desktop):
         self.public("new")
         for suffix in ("", ".pub"):
             os.replace(self.tmp + "/new" + suffix, path + suffix)
-        self.assertEqual(rotate.pending(self.f), ["desk"])
-        self.assertEqual(rotate.overview(self.f)["pending"], ["desk"])
+        self.assertEqual(unlock.pc_keys_left(self.f), ["desk"])
+        shown = rotate.overview(self.f)
+        self.assertEqual((shown["pending"], shown["boot_pcs"]), ([], ["desk"]))
         with mock.patch.object(self.c, "fleet_info", return_value={}):
-            self.assertEqual(self.c.rotation()["pending"], ["desk"])
-        self.assertIn("desk still on the old ones", str(rotate.plan(self.f)))
+            shown = self.c.rotation()
+        self.assertEqual((shown["pending"], shown["boot_pcs"]), ([], ["desk"]))
+        page = json.dumps(ui.rotate_keys({"side": "page"}, shown))
+        self.assertIn("Key from before: desk", page)
+        self.assertNotIn("Continue", page)
+        self.assertIn("the key from before: desk", str(rotate.plan(self.f)))
         self.report("boot_ssh failed\nboot_ssh_why build")
         kept = unlock.pc_identity(self.f, "desk")
         self.assertEqual(util.read_bytes(kept), old)
-        self.assertEqual(rotate.pending(self.f), ["desk"])
+        self.assertEqual(unlock.pc_keys_left(self.f), ["desk"])
         self.assertEqual(hashlib.sha256(base64.b64decode(self.profile()["boot_ssh_keys"])).hexdigest(), digest())
         self.report("boot_ssh installed\nboot_ssh_keys " + digest())
-        self.assertEqual(rotate.pending(self.f), [])
+        self.assertEqual(unlock.pc_keys_left(self.f), [])
         self.assertEqual(unlock.pc_identity(self.f, "desk"), path)
         self.assertFalse(os.path.exists(kept))
 
@@ -181,7 +186,9 @@ class HostKey(Desktop):
             return result
         data = ("boot_ssh waiting\nboot_ssh_key " + host).encode()
         with mock.patch.object(self.c, "_client_asks", side_effect=changed):
-            self.assertTrue(self.c.client_report(*self.signed("report", data), data))
+            said = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+            self.assertIsNone(self.c.client_report(*self.signed("report", data), data))     # (the report counts; its key does not)
+        self.assertIn("The PC's enrolment changed.", said.getvalue())
         self.assertNotIn(host, self.f.pins().values())
         self.assertFalse(unlock.pc_recorded(self.f, "desk"))
 
@@ -279,6 +286,22 @@ class Send(Desktop):
                 self.press()
         self.assertFalse(self.events)
 
+    def test_a_pc_that_is_off_is_no_failure_once_tang_was_told(self):
+        """It opens at its next start, as one without Boot SSH. Another host key there is an error in every case."""
+        self.f.raw["clients"]["desk"]["unlock"]["rings"] = ["infra"]
+        off = mock.Mock(return_value=subprocess.CompletedProcess([], 255, b"", b"No route to host"))
+        with mock.patch.object(tangkeys, "let", return_value={"desk": ["papaya"]}):
+            self.press(runner=off)
+            off.assert_called_once()
+            self.assertIn("desk unlocks now if it waits, or at its next start", self.said.getvalue())
+            self.assertIn("desk does not answer over SSH.", self.said.getvalue())
+            self.assertNotIn("is unlocked", self.said.getvalue())
+            other = mock.Mock(return_value=subprocess.CompletedProcess([], 255, b"", b"Host key verification failed"))
+            with self.assertRaisesRegex(util.KiwiError, "Another SSH host key answers"):
+                self.press(runner=other)
+        with mock.patch.object(tangkeys, "let", return_value={}), self.assertRaisesRegex(util.KiwiError, "does not answer over SSH"):
+            self.press(runner=off)
+
     def test_an_admin_turns_it_off_while_tang_answers(self):
         self.f.raw["clients"]["desk"]["unlock"]["rings"] = ["infra"]
         with mock.patch.object(tangkeys, "let", return_value={"desk": ["papaya"]}):
@@ -348,7 +371,7 @@ class Send(Desktop):
             self.back()
             return subprocess.CompletedProcess(argv, 0)
         self.press(runner=server)
-        self.assertEqual(rotate.pending(self.f), ["desk"])
+        self.assertEqual(unlock.pc_keys_left(self.f), ["desk"])
 
     def test_a_wrong_key_is_named_even_if_the_pc_reports_elsewhere(self):
         def wrong(argv, **kwargs):
@@ -360,12 +383,16 @@ class Send(Desktop):
 
     def test_never_echo_an_answer_and_never_assume_success(self):
         for rc, why in ((255, "desk does not answer over SSH. Type its LUKS password at its screen."),
-                        (0, "desk has not reported yet."), (1, "Type its LUKS password at its screen.")):
+                        (0, "desk has not reported yet."), (1, "desk did not open its disk over SSH. Type its LUKS password at its screen.")):
             run = mock.Mock(return_value=subprocess.CompletedProcess([], rc, self.password, self.password))
-            with self.assertRaises(util.KiwiError) as error:
+            error = ""
+            try:
                 self.press(runner=run)
+            except util.KiwiError as e:
+                error = str(e)
+            self.assertEqual(bool(error), rc != 0)      # (taken and not reported yet: said, and no failure)
             run.assert_called_once()
-            text = self.said.getvalue() + str(error.exception)
+            text = self.said.getvalue() + error
             self.assertIn(why, text)
             self.assertNotIn(self.password.decode(), text)
             self.assertNotIn("is unlocked", text)

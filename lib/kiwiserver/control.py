@@ -3402,7 +3402,7 @@ class Control:
         disks = self.disk_waits()
         from . import config, unlock
         pcs = unlock.pc_keys_left(config.Fleet.load(self.fleet_path)) if data.get("clients") and not self.locked() else []
-        return {"pending": waits("ssh") + pcs, "last": last.get("ssh"), "seed_pending": waits("seed"), "seed_last": last.get("seed"),
+        return {"pending": waits("ssh"), "boot_pcs": pcs, "last": last.get("ssh"), "seed_pending": waits("seed"), "seed_last": last.get("seed"),
                 "machine_pending": [n for n in names if n in ((state.get("machine_key") or {}).get("pending") or {})],
                 "machine_last": last.get("machine-key"),
                 "seed_desktops": self._seed_desktops(), "seed_left": self._seed_left_or_none(), "seed_off": self._seed_off(),
@@ -13924,7 +13924,7 @@ class Control:
         """{client: {"public": its signing key's public half ("" before its first contact), "answers": [the pair its answers are
         signed with (answers.ready), then the ones from before a new seed that it may still check them with]}} for the
         clients the fleet file lists."""
-        from . import clientagent, config, pcboot
+        from . import clientagent, config, pcboot, unlock
 
         def read():
             fleet = config.Fleet.load(self.fleet_path)
@@ -13932,6 +13932,7 @@ class Control:
             answers = self._answers_ready(fleet) if listed else []
             pins = fleet.pins()
             return {n: {"public": pins.get(clientagent.SIGNING % n) or "", "boot_ssh": pcboot.setting(listed[n]),
+                        "boot_kept": unlock.pc_recorded(fleet, n),
                         "answers": answers[:1] + [k for k in fleet.old_keys("desktop", n) if k in answers[1:]]} for n in listed}
         return self._read_once("client-keys", read)
 
@@ -14053,10 +14054,12 @@ class Control:
         return None
 
     def _pc_boot_report(self, name, says, verified):
+        """What a signed report says of its Boot SSH, written down: its host key beside its signing key, and which unlock keys its boot
+        images have. Nothing is read for a PC that has none (every PC reports each minute)."""
+        if not verified.get("boot_ssh") and not verified.get("boot_kept"):
+            return
         from . import clientagent, config, unlock
         fleet = config.Fleet.load(self.fleet_path)
-        if not verified.get("boot_ssh") and not unlock.pc_recorded(fleet, name):
-            return
         host, pin = says.get("boot_ssh_key"), config.PC_BOOT_KEY % name
         changed = []
 
@@ -14096,8 +14099,8 @@ class Control:
         if says.get("boot_ssh") or says.get("boot_ssh_key"):
             try:
                 self._pc_boot_report(name, says, verified)
-            except (KiwiError, OSError, ValueError):
-                return "The control node could not record the PC's boot keys."
+            except (KiwiError, OSError, ValueError) as e:      # (the report itself counts; the next one tries this again)
+                util.warn("control: the Boot SSH keys of %s are not written down: %s" % (name, str(e).splitlines()[0][:200] if str(e) else "?"))
         disk = says.get("disk") or ""
         if disk and disk != "unknown":
             self._had_disk(name)

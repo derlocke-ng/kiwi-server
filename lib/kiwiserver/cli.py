@@ -17398,13 +17398,14 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
 
 
 def unlock_pc(fleet, servers, name, minutes=None, person=True):
-    """Open Tang first. Only a person's press can send the password, once.
-    A later report confirms the opening, even if it arrives during the Tang call."""
+    """Unlock disk of a PC: its Tang servers first. Only a person's press can send the password, once. A later report confirms the opening,
+    even if it arrives during the Tang call. A PC that its Tang servers were told of and that is silent on SSH is most likely off: they
+    open it at its next start, as for one without Boot SSH, so that is no failure."""
     from . import clientagent, pcboot, tangkeys
     block = tangkeys.clients(fleet)[name]
     u = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
     folder = os.environ.get("KIWI_AGENT_REPORTS")
-    facts = {}
+    facts, granted = {}, False
     if person and folder and pcboot.setting(block) and clientagent.disk_by_network(block):
         path = clientagent.report_path(folder, name)
         try:
@@ -17454,12 +17455,12 @@ def unlock_pc(fleet, servers, name, minutes=None, person=True):
         block = tangkeys.clients(fleet).get(name)
         if not pcboot.setting(block) or not clientagent.disk_by_network(block):
             return granted
-    if not unlock.send_pc_password(fleet, name, facts, folder):
-        if reported(0):    # The boot server can close its connection as the PC starts.
-            return True
-        raise KiwiError("%s does not answer over SSH. Type its LUKS password at its screen." % name)
-    if not reported(120):
-        raise KiwiError("%s has not reported yet. Check its screen." % name)
+    why = unlock.send_pc_password(fleet, name, facts, folder)
+    if reported(0 if why else 120):     # (also after a failure: the boot server can close its connection as the PC starts)
+        return True
+    if why and not granted:
+        raise KiwiError(why)
+    util.warn(why or "%s has not reported yet. Check its screen." % name)
     return True
 
 

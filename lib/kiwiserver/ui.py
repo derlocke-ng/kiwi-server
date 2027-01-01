@@ -7037,7 +7037,8 @@ def rotate_keys(net, rot):
         "SSH keys", "rotate:ssh", rot.get("pending") or [], rot.get("last"), "Every machine gets a new one; nothing restarts",
         ["Rotate the SSH keys?", "Every machine gets a new SSH key; the old one stops working when the last machine "
                                 "has changed. Nothing restarts.", "Rotate"],
-        "Its old SSH key stops working when the others are done.")],
+        "Its old SSH key stops working when the others are done.")]
+        + ([row("Boot SSH", "Key from before: %s" % facts.listed(rot["boot_pcs"], 36), lines=0)] if rot.get("boot_pcs") else []),
         info="New SSH key and CA on every machine; old ones valid until all changed. Manual copies need the new key."))
     parts.append(group("Service secrets", [_rotation_row(
         "Service secrets", "rotate:seed", rot.get("seed_pending") or [], rot.get("seed_last"),

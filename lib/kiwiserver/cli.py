@@ -16709,24 +16709,27 @@ def _unlocking(args, host):
 
 
 def _sent_later(args, host):
-    """Does the question say that the control node sends the password: this is its copy, or the restart goes there (reboot_at_control)."""
-    return (args.action == "restart" and not args.ssh and not getattr(args, "no_unlock", False) and _sends_password(host)
-            and (bool(os.environ.get("KIWI_CONTROL_HOST")) or to_control_node(host.fleet.dir)))
+    """Does the question say that the control node sends the password: the restart goes there as its job (reboot_at_control)."""
+    return (args.action == "restart" and not args.ssh and not getattr(args, "no_unlock", False) and to_control_node(host.fleet.dir)
+            and _sends_password(host))
 
 
 def reboot_at_control(fleet, host, at=""):
     """A person's Reboot is the control node's job wherever one answers: it sends the LUKS password afterwards (unlock_too), and its
-    Activity names the person. True: done there. False: done here, as this is the control node or its machine, the network has
-    none, or it does not answer. Its refusal is raised: nothing goes around it."""
+    Activity names the person. True: done there. False: done here, as it always was: this is the control node or its machine, the
+    network has none, or this computer cannot log in there now. A job it refuses or that fails ends this."""
     from . import controlsync
     if not to_control_node(fleet.dir) or agentmod.control_host(fleet) is host:
         return False
     try:
         controlsync.api_for(fleet.dir, timeout=20)
     except KiwiError as e:
-        util.warn("%s is rebooted from here: %s" % (host.name, str(e).splitlines()[-1]))
+        util.warn("%s is rebooted from here: %s%s" % (host.name, str(e).splitlines()[-1].rstrip("."),
+                                                      ". Use Unlock disk afterwards" if not at and _sends_password(host) else ""))
         return False
-    if not controlsync.run_api(fleet.dir, os.path.basename(fleet.path), "reboot", [host.name], None, at=at, bare=True):
+    # (a master takes this computer's way to the control node with it)
+    away = "%s was told to reboot: do not send it again." % host.name if host in fleet.masters() else ""
+    if not controlsync.run_api(fleet.dir, os.path.basename(fleet.path), "reboot", [host.name], None, at=at, bare=True, away=away):
         sys.exit(1)
     return True
 
@@ -17732,11 +17735,11 @@ def unlock_pc(fleet, servers, name, minutes=None, person=True):
             return granted
     why, asked = unlock.send_pc_password(fleet, name, facts, folder)
     # (also after a failure: the boot server can close its connection as the PC starts, and a PC that runs reports within its minute)
-    if reported(120 if not why else 70 if asked and time.time() - before.st_mtime < 120 else 0):
+    if reported(120 if why in ("", unlock.NO_REPORT % name) else 70 if asked and time.time() - before.st_mtime < 120 else 0):
         return True
     if why and not granted:
         raise KiwiError(why)
-    util.warn(why or "%s has not reported yet. Check its screen." % name)
+    util.warn(why or unlock.NO_REPORT % name)
     return True
 
 

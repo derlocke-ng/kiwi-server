@@ -9,7 +9,7 @@ import time
 from unittest import mock
 
 import test_kiwiserver as t
-from kiwiserver import bootrelay, cli, control, fleetstate, tangkeys, unlock, util
+from kiwiserver import bootrelay, cli, config, control, fleetstate, tangkeys, unlock, util
 
 
 class TestUnlockToo(t.Base):
@@ -719,7 +719,7 @@ class TestUnlockToo(t.Base):
         ran = self.at_home()
         with mock.patch("kiwiserver.power.run") as here, contextlib.redirect_stdout(io.StringIO()) as out:
             cli.cmd_power(self.parser.parse_args(["power", self.f.path, "pear", "restart", "--yes"]))
-            self.assertEqual((ran.call_args.args[2:4], ran.call_args.kwargs), (("reboot", ["pear"]), {"at": "", "bare": True}))
+            self.assertEqual((ran.call_args.args[2:4], ran.call_args.kwargs), (("reboot", ["pear"]), {"at": "", "bare": True, "away": ""}))
             self.assertIn("the control node sends it.", out.getvalue())
             cli.cmd_power(self.parser.parse_args(["power", self.f.path, "pear", "restart", "--yes", "--no-unlock"]))
             self.assertEqual(ran.call_args.kwargs["at"], "no-unlock")
@@ -737,7 +737,14 @@ class TestUnlockToo(t.Base):
             cli.cmd_power(self.parser.parse_args(["power", self.f.path, "pear", "restart", "--yes"]))
         here.assert_called_once()
         ran.assert_not_called()
-        self.assertIn("pear is rebooted from here: the control node does not answer", err.getvalue())
+        self.assertIn("pear is rebooted from here: the control node does not answer. Use Unlock disk afterwards", err.getvalue())
+
+    def test_a_master_that_goes_is_not_rebooted_again(self):
+        """This computer's way to the control node goes with it: the job's end is not heard here, and "run this again" would reboot it twice."""
+        ran = self.at_home()
+        with mock.patch.object(type(self.f), "masters", return_value=[self.f.hosts["pear"]]), mock.patch.object(config.Fleet, "masters", lambda f: [f.hosts["pear"]]):
+            self.power("pear", "restart", "--yes")
+        self.assertEqual(ran.call_args.kwargs["away"], "pear was told to reboot: do not send it again.")
 
     def test_a_reboot_the_control_node_refuses_is_not_done_here(self):
         self.at_home(job=False)

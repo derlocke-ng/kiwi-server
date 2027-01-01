@@ -93,6 +93,25 @@ class AccountTest(unittest.TestCase):
             self.o._role_groups.assert_called_with("carla2")
             self.assertEqual([c.args[0] for c in self.c.sessions_end.call_args_list], ["carla", "carla2"])
 
+    def test_a_name_that_somebody_else_takes_in_that_second_ends_nothing(self):
+        mine = dict(person("carla2"), uuid=[str(uuid.uuid4())])
+        self.rec["steps"][0]["pid"] = mine["uuid"][0]
+        self.c.accounts_read.return_value = [mine]
+        self.c.accounts.return_value = dict(active=False, name="carla2", id=str(uuid.uuid4()))
+        with self.assertRaisesRegex(KiwiError, "check the account ID"):
+            self.o._account(self.rec)
+        self.o._step.assert_not_called()
+        self.o._role_groups.assert_not_called()
+
+    def test_only_a_name_goes_into_a_command(self):
+        for name in ("--public", "", None, "a b", ["carla2"]):
+            with self.subTest(name=name), self.assertRaisesRegex(KiwiError, "the account's name"):
+                mine = dict(person("carla2"), name=[name])
+                self.rec["steps"][0]["pid"] = mine["uuid"][0]
+                self.c.accounts_read.return_value = [mine]
+                self.o._account(self.rec)
+        self.c.accounts.assert_not_called()
+
     def test_somebody_else_with_the_name_keeps_their_account(self):
         pid = str(uuid.uuid4())
         self.rec["steps"][0]["pid"] = pid
@@ -600,7 +619,9 @@ class OffboardTest(WebBase):
         hand = {h["key"]: h for h in v["hand"]}
         self.assertEqual((hand["password"]["do"], hand["devices"]["why"]), ("network-password", "Is one theirs? tablet"))      # (bert's is known)
         csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
-        self.assertEqual(self.ask("/accounts/offboard/carla", {"rotate:ssh": "yes", "csrf": csrf})[0], 303)
+        with mock.patch.object(self.c, "accounts_read") as read:
+            self.assertEqual(self.ask("/accounts/offboard/carla", {"rotate:ssh": "yes", "csrf": csrf})[0], 303)
+        read.assert_not_called()
         rec = offboard.Offboarding(self.c).under_way("carla")
         self.assertEqual({s["key"]: s["state"] for s in rec["steps"] if not s["key"].startswith(("ring", "wire"))},
                          {"controller:carlas-pc": "ok", "device:carlas-pc": "ok", "device:carlas-ipad": "ok", "ssh": "running", "seed": "skipped", "ca": "skipped"})

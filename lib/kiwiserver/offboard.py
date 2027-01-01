@@ -270,10 +270,10 @@ class Offboarding:
                 frozenset(r["name"] for r in recs))
 
     # ---- what would be done -------------------------------------------------------------
-    def view(self, name):
+    def view(self, name, ids=None):
         """{name, display, account, admin, controllers, shared, unset, devices, steps, hand, record}: what offboarding this
         person does, or, once it is under way, how far it is (`record`). `account`: do they have one? `unset`: the controllers
-        without a person: one of them may be theirs."""
+        without a person: one of them may be theirs. `ids` (a dict) gets the accounts' ids as they were read for it."""
         name = str(name or "").strip().lower()
         if not PERSON.fullmatch(name):
             raise KiwiError(personsmod.NAME_RULE)
@@ -290,7 +290,7 @@ class Offboarding:
                     if any(n in disks for n in names):
                         step["disk_waits"] = {n: disks[n] for n in names if n in disks}
             return {"name": name, "display": rec.get("display") or name, "record": rec, "account": any(s["key"] == "account" for s in rec["steps"])}
-        people, whose = self._people(), self.c.persons()
+        people, whose = self._people(ids), self.c.persons()
         account = next((p for p in people if p["name"] == name), None)
         person, things = account or {}, whose.theirs(name)
         if account is None and not things["controllers"] and not things["devices"]:
@@ -404,12 +404,15 @@ class Offboarding:
                 out.setdefault((h["name"], health.module_of(site)), site)
         return out
 
-    def _people(self):
+    def _people(self, ids=None):
         """The accounts as Accounts shows them; none in a network without the accounts app, or while its machine is not installed yet.
-        Accounts that do not answer: KiwiError, since somebody may have one."""
+        Accounts that do not answer: KiwiError, since somebody may have one. `ids` gets each one's id, by its name."""
         if not self.c.has_accounts() or self.c.accounts_wait():
             return []
-        return ui_people(self.c.accounts_read("list") or [])
+        raw = self.c.accounts_read("list") or []
+        if ids is not None:
+            ids.update({(p.get("name") or [""])[0]: (p.get("uuid") or [""])[0] for p in raw})
+        return ui_people(raw)
 
     def _found(self, rec):
         """What the rotation of the service secrets found: an app whose admin password somebody set in the app keeps it. Its line
@@ -576,10 +579,8 @@ class Offboarding:
         record's write on their controllers and their account are refused here (Control.barred) and their logins are
         over; the keys leave the store and the accounts disable them with the next tick (soon)."""
         self._in_charge()
-        ids = {}        # (read before the look below, which may be the last answer of the accounts)
-        with contextlib.suppress(KiwiError):
-            ids = {(p.get("name") or [""])[0]: (p.get("uuid") or [""])[0] for p in self.c.accounts_read("list") or []}
-        v = self.view(name)
+        ids = {}
+        v = self.view(name, ids)
         name = v["name"]
         if v["record"]:
             raise KiwiError("%s is being offboarded already" % name)
@@ -595,7 +596,7 @@ class Offboarding:
         steps = []
         if v["account"]:
             pid = ids.get(name, "")
-            with contextlib.suppress(KiwiError):       # (the list view() just read: accounts that are away now hold nobody's leaving up)
+            with contextlib.suppress(KiwiError):       # (accounts that went away since view() read them hold nobody's leaving up)
                 pid = ((self._entry(name) or {}).get("uuid") or [""])[0] or pid
             steps.append({"key": "account", "title": "Account", "state": "waiting", "pid": pid})
         steps += [{"key": "controller:%s" % c["name"], "title": c["name"], "state": "waiting"} for c in v["controllers"]]
@@ -757,8 +758,10 @@ class Offboarding:
         entry = self._entry(name, fresh=True, pid=step.get("pid") or "")
         if entry is None:
             return _pid(step.get("pid"))
-        pid, now = (entry.get("uuid") or [""])[0], (entry.get("name") or [""])[0]
+        pid, now = _pid((entry.get("uuid") or [""])[0]), (entry.get("name") or [""])[0]
         if now != name:
+            if not isinstance(now, str) or not PERSON.fullmatch(now):
+                raise KiwiError("Kiwi could not check the account's name.")
             self.c.sessions_end(now, "offboarded")
             name = now
         try:
@@ -772,6 +775,8 @@ class Offboarding:
         if answer["active"]:
             raise KiwiError("The account is still active.")
         pid = _pid(answer.get("id", pid))
+        if step.get("pid") and pid != step["pid"]:      # (renamed in this second, and somebody else took the name: the next try finds them by the id)
+            raise KiwiError("Kiwi could not check the account ID.")
         if step and pid != step.get("pid"):
             # Removing a role can fail, and the account may disappear before the retry.
             self._step(rec["name"], "account", only="waiting", pid=pid)

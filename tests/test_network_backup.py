@@ -143,7 +143,9 @@ class TestBackupMachines(Base):
             return real(fleet, hosts, **more)
         with mock.patch.object(backup, "store_remote", lambda data, tgt, name, keep: stored.append(tgt) or [name]), \
                 mock.patch.object(recovery, "record_copy", note):
-            self.assertEqual(self.run_cli("backup", self.f.path)[0], 1)
+            rc, out, err = self.run_cli("backup", self.f.path)
+        self.assertEqual(rc, 1, out + err)
+        self.assertEqual(err.splitlines()[-1], "error: the network backup did not reach lime")
         self.assertCountEqual(stored, self.f.hosts)
         self.assertCountEqual(cli.fleet_state(self.f)["copy"]["hosts"], self.f.hosts)     # (lime's note is from the first run)
 

@@ -819,11 +819,11 @@ class TestFromTheController(StoreBase):
 
 
     def test_a_machine_not_reached_for_it_keeps_nobody_else_from_theirs(self):
-        asked = []
+        asked, last = [], 2
 
         def ssh_target(h, over=None):
             asked.append(h.name)
-            if h.name == "a" and asked.count("a") == 3:     # (its network backup and its copy login went through)
+            if h.name == "a" and asked.count("a") == last:  # (its network backup and its copy login went through)
                 raise backup.KiwiError("a: its name does not resolve")
             return h.name
         offsite, booted = [], []
@@ -835,6 +835,7 @@ class TestFromTheController(StoreBase):
             self.assertEqual((rc, booted, offsite), (0, ["b"], [1]), out + err)
             self.assertIn("a: the network backup is not on its boot partition: it could not be written there: a: its name does not resolve", err)
             asked.clear()
+            last = 3                                        # (the daily one asks for the copy login's too)
             del booted[:], offsite[:]
             raw = yaml.safe_load(open(self.f.path))
             raw["defaults"]["backup"] = {"hosts": ["a", "b"]}

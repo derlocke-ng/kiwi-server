@@ -12556,7 +12556,7 @@ def cmd_backup(args):
                 util.say("%s: %s stored in %s (%d kept)" % (h.name, name, backupmod.REMOTE_DIR, len(kept)))
                 recoverymod.record_copy(fleet, [h.name], data=data)
                 copy_login(fleet, h, tgt)
-            except KiwiError as e:
+            except (KiwiError, OSError) as e:
                 return not_stored(h, e)
             if boot:
                 boot.put(h, args.ssh)

@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.456.0 — Linked networks with the same domain, safer Tang bindings, restore with the accounts app off
+
+- **Linked networks may have the same domain.** Every network has an outside name of its own, so with both on `home` the other one's machine is `papaya.berg-k7mq.home`. Your own CA signs it: nobody has to import anything. With different domains the names stay as they are, and each device imports the other network's CA once.
+- **People of two such networks share folders in Nextcloud** with each other, in both directions.
+- Setup asks for the network name first. Blue Hill gives you `blue-hill.internal` unless you enter a domain.
+- **After a restore, the new phone or computer gets its admin's role at once**, also while the accounts app is still off: log in with the recovery key and set the controller's person. While it waits for the accounts, Kiwi and the page say so.
+- The login page says "The accounts do not answer." when they are off.
+- **A power cut during an update leaves no damaged app.** The next start goes back to the image from before, without the Internet. Before, a master could stay without its VPN server until somebody repaired it.
+- **Gateways restart in about a minute** instead of four.
+- The authenticator and OpenCloud start on machines where another user has the ID 1000, as on many cloud images.
+- **Disks keep their Tang binding** when Tang servers cannot be read, are away, or the power goes while a disk is bound anew. A machine or PC removes an old binding only after the new one has opened the disk. Before, a PC could lose its binding and ask for the LUKS password at its next start.
+- **A Tang server that lost its keys** is noticed for machines *On demand* and with *Planned restarts* too, and their disks are bound to its new keys.
+- ***Unlock disk* works while a Tang server is switched off.** Its machine removed it about a minute after the switch, so a disk that only this server opens needed its LUKS password at the screen. It still answers no machine by itself.
+- After an Apply, a machine no longer makes the same Tang binding a second time, and no longer says that its next restart needs the LUKS password.
+- A Tang server that is named twice in a machine's settings counts once.
+- A failed login at an SFTP backup target shows the server's own reason.
+- Stack: kiwi-modules 0.255.1, kiwi-stack 0.16.1.
+
 ## 2.455.0 — Updates unlock the machines they restart, and Podman masters restart fast again
 
 - **Update network unlocks a machine it restarted.** With a machine that has no Tang server, the update could wait 15 minutes at the LUKS prompt and then stop: the control node's regular look at all machines waited for the update, and the unlock waited for that look.

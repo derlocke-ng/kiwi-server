@@ -128,6 +128,25 @@ class TestBackupMachines(Base):
         self.assertEqual(err.splitlines()[-1], "error: the network backup did not reach fig")
         self.assertCountEqual(cli.fleet_state(self.f)["copy"]["hosts"], set(self.f.hosts) - {"fig"})
 
+    def test_every_machine_gets_its_turn_with_one_thread_and_when_the_note_of_one_fails(self):
+        stored = []
+        with mock.patch.object(backup, "store_remote", lambda data, tgt, name, keep: stored.append(tgt) or [name]), \
+                mock.patch.object(cli.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            rc, out, err = self.run_cli("backup", self.f.path)
+        self.assertEqual((rc, stored), (0, list(self.f.hosts)), out + err)
+        stored.clear()
+        real = recovery.record_copy
+
+        def note(fleet, hosts=(), **more):
+            if hosts == ["lime"]:
+                raise OSError(24, "Too many open files")
+            return real(fleet, hosts, **more)
+        with mock.patch.object(backup, "store_remote", lambda data, tgt, name, keep: stored.append(tgt) or [name]), \
+                mock.patch.object(recovery, "record_copy", note):
+            self.assertEqual(self.run_cli("backup", self.f.path)[0], 1)
+        self.assertCountEqual(stored, self.f.hosts)
+        self.assertCountEqual(cli.fleet_state(self.f)["copy"]["hosts"], self.f.hosts)     # (lime's note is from the first run)
+
     def test_one_machine_keeps_its_error_and_ssh_override(self):
         target = "core@192.0.2.5"
         caller = threading.current_thread()

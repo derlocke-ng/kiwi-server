@@ -4857,7 +4857,11 @@ ks_stack_make_room() { # WANT...   — on a nearly full disk, room for images th
         fi
         # (room for it: the stack's own old images, which go while a container is not well on a disk this full)
         /usr/local/bin/kiwi-stack old-images quiet >/dev/null 2>&1 </dev/null || true
-        if [[ -n $old ]] && podman pull -q "$old" >/dev/null 2>&1 </dev/null && podman tag "$old" "$want" >/dev/null 2>&1; then
+        # (written down like every other pull: after a power cut here no app starts on half an image)
+        ks_pull_mark "$old"
+        rc=0; podman pull -q "$old" >/dev/null 2>&1 </dev/null || rc=1
+        ks_pulled "$rc" "$old" || rc=1
+        if (( ! rc )) && podman tag "$old" "$want" >/dev/null 2>&1; then
             ks_warn "cannot pull $want: $name runs on its earlier image again"
         fi
     done < <(if [[ $KS_STACK_RUNTIME == docker ]]; then

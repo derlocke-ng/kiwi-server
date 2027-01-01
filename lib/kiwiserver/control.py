@@ -15426,7 +15426,8 @@ class Control:
             self._skip_reported[name] = engine["updates_skip"]
         else:
             self._skip_reported.pop(name, None)
-        # Status and _note_runs may record the role from the media as applied before the job begins.
+        # Status and _note_runs may record the role from the media as applied before the job begins. Status does it also in the seconds before
+        # this first report (cli.record_applied, only_new): what was rendered for the machine counts here, not that it has a role.
         if media:
             from . import config, fleetstate
             media = False
@@ -15434,7 +15435,7 @@ class Control:
                 h = config.Fleet.load(self.fleet_path).hosts.get(name)
                 if h and h.data_disk_pending and self.restored() is None:
                     state = fleetstate.read(self.fleet_dir, strict=True)
-                    media = not any(name in (state.get(k) or {}) for k in ("applied", "rendered"))
+                    media = name not in (state.get("rendered") or {})
             if media:               # (before this report is answered: the answer would name the role made without the disk)
                 self._disks_first[name] = [time.monotonic() + self.DISKS_FIRST, None]
         self._note_runs(name, engine, boot)

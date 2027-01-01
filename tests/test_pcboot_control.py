@@ -515,7 +515,7 @@ class Settings(Desktop):
             self.assertTrue(self.row(True, version, crypt)["field"]["value"])
         row = self.row(False, "80")
         self.assertEqual((row["sub"], row["field"]["kind"], row["field"]["value"]), ("", "switch", False))
-        self.assertEqual(row["field"]["help"], "At home only, by cable. The control node sends the LUKS password when Tang does not open the disk.")
+        self.assertEqual(row["field"]["help"], "At home only, by cable, when Tang does not open the disk. Its SSH host key lies on the boot partition, which is not encrypted.")
         for state, line in [("", "Waiting for the PC"), ("waiting", "Waiting for the PC"), ("installed", "Counts from the next restart"),
                             ("on", ""), ("removing", "Being removed"), ("off", "Waiting for the PC")]:
             self.assertEqual(self.row(True, boot_ssh=state)["sub"], line)
@@ -718,6 +718,14 @@ class Leave(Desktop):
         self.assertFalse(os.path.exists(self.saved))
         self.c._forget_reports(["desk"], desktops=True)
         self.assertFalse(os.path.exists(self.source))
+
+    def test_a_damaged_record_stops_no_removal(self):
+        """The signing key was gone already: the removal ended as failed, half done, for every PC."""
+        util.write_text(self.f.resolve_path(unlock.CONTROLLER_KEYS_IN), "{ cut")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.f.name_is_free("desktop", "desk")
+            self.f.name_is_free("desktop", "book")
+        self.assertNotIn(clientagent.SIGNING % "desk", self.f.pins())
 
     def test_offboarding_the_pc_drops_boot_ssh_only(self):
         flow = offboard.Offboarding(self.c)

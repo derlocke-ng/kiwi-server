@@ -1146,8 +1146,13 @@ def pc_recorded(fleet, name):
 
 
 def forget_pc_keys(fleet, name, reports):
-    """Drop the installed-key record and address with the old enrolment."""
-    note_pc_keys(fleet, name, {"boot_ssh": "off"})
+    """Drop the installed-key record and address with the old enrolment. A record that cannot be written stops no removal and no enrolment: what
+    is left of it only asks a PC of that name to take out a Boot SSH that it does not have."""
+    try:
+        if pc_recorded(fleet, name):
+            note_pc_keys(fleet, name, {"boot_ssh": "off"})
+    except (KiwiError, OSError) as e:
+        util.warn("The Boot SSH record of %s stays: %s" % (name, e))
     if reports:
         with contextlib.suppress(FileNotFoundError):
             os.remove(pc_source(reports, name))

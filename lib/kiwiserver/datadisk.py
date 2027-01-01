@@ -49,7 +49,9 @@ PLAIN_THERE = r"""plain_there() {
 # those where btrfs and ext4 (on the disk itself or in a first partition) keep a copy of their superblock. Read past the
 # cache, whole: a disk that gives read errors shows nothing either (the review of #1003). In a POSIX shell; also in the role,
 # under set -e. FROM: only from that megabyte on.
-LOOK_SH = r"""kiwi_look() {     # DISK [FROM]
+# Ubuntu 26.04 brings a dd of its own that cannot read past the cache on many disks ("Invalid input"). GNU's is there as gnudd.
+LOOK_SH = r"""! command -v gnudd > /dev/null || dd() { gnudd "$@"; }
+kiwi_look() {     # DISK [FROM]
     kl_size=$(blockdev --getsize64 "$1" 2>/dev/null) || kl_size=0
     kl_size=${kl_size:-0}
     [ "$kl_size" -ge 1048576 ] && kl_s=$(wipefs -n "$1" 2>/dev/null) || { echo unreadable; return 0; }

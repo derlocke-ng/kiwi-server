@@ -317,7 +317,7 @@ class Samples(unittest.TestCase):
                 disk.seek(offset)
                 disk.write(content)
             disk.flush()
-            script = 'blockdev() { stat -c %s "$2"; }\nwipefs() { :; }\n' + fail + datadisk.LOOK_SH + datadisk.SAMPLE_SH
+            script = 'blockdev() { stat -c %s "$2"; }\nwipefs() { :; }\n' + datadisk.LOOK_SH + fail + datadisk.SAMPLE_SH
             return subprocess.run(["bash", "-c", script, "bash", disk.name], capture_output=True, timeout=30, text=True)
 
     def test_uniform_and_short_reads(self):
@@ -327,9 +327,9 @@ class Samples(unittest.TestCase):
             self.assertEqual((r.returncode, r.stdout.strip()), (0, "0 -\nuniform"), r.stderr)
         self.assertNotIn("uniform", self.sample(size, [(0, b"\xff" * 1048576)]).stdout)
         for error in ("return 0", "return 1"):
-            r = self.sample(size, fail='dd() { case "$*" in *skip_bytes*) ' + error + ';; *) command dd "$@";; esac; }\n')
+            r = self.sample(size, fail='dd() { case "$*" in *skip_bytes*) ' + error + ';; *) command $(command -v gnudd || echo dd) "$@";; esac; }\n')
             self.assertNotIn("uniform", r.stdout)
-        r = self.sample(3 << 20, fail='dd() { case "$*" in *"skip=1 "*) return 0;; *) command dd "$@";; esac; }\n')
+        r = self.sample(3 << 20, fail='dd() { case "$*" in *"skip=1 "*) return 0;; *) command $(command -v gnudd || echo dd) "$@";; esac; }\n')
         self.assertNotIn("uniform", r.stdout)
 
     def test_edges_and_interior_of_large_disk(self):

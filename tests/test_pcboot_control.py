@@ -366,7 +366,7 @@ class Send(Desktop):
         naps.clear()
         with self.assertRaisesRegex(util.KiwiError, "desk has not reported yet. Check its screen."):
             self.press(runner=ended, sleep=naps.append)
-        self.assertEqual(len(naps), 120)
+        self.assertEqual(len(naps), 180)
         # (before a session: nobody got the password)
         early = mock.Mock(return_value=subprocess.CompletedProcess([], 255, b"", b"kex_exchange_identification: Connection closed by remote host\r\nConnection closed by 192.168.3.5 port 2222\r\n"))
         os.utime(self.path, (old, old))
@@ -375,7 +375,7 @@ class Send(Desktop):
 
     def test_the_first_report_after_a_long_wait(self):
         """OnBootSec is over when the disk opens late, and its report goes out before there is an address: one more counts from the system's start,
-        well inside the two minutes that Unlock disk waits."""
+        well inside the three minutes that Unlock disk waits."""
         timer = clientagent.install_script(self.f, "desk", "https://control.test", "CA").partition("[Timer]")[2].partition("[Install]")[0]
         self.assertIn("OnBootSec=30s\nOnActiveSec=20s\nOnUnitActiveSec=1min\n", timer)
 

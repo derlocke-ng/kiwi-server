@@ -17735,7 +17735,8 @@ def unlock_pc(fleet, servers, name, minutes=None, person=True):
             return granted
     why, asked = unlock.send_pc_password(fleet, name, facts, folder)
     # (also after a failure: the boot server can close its connection as the PC starts, and a PC that runs reports within its minute)
-    if reported(120 if why in ("", unlock.NO_REPORT % name) else 70 if asked and time.time() - before.st_mtime < 120 else 0):
+    # (three minutes: with the timer of a PC that joined before OnActiveSec, its first report came up to 91 s after the password in the lab)
+    if reported(180 if why in ("", unlock.NO_REPORT % name) else 70 if asked and time.time() - before.st_mtime < 120 else 0):
         return True
     if why and not granted:
         raise KiwiError(why)

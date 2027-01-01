@@ -2018,7 +2018,7 @@ step_public_cut() {
     local ON_CTL=1 M=$PC PORT at o s k old
     home_port open; PORT=$(pub_port); M=$PC opens 60 >/dev/null || pc_type
     # (its agent has this checkout's version by now, maybe not its text: it fetches it as an older one)
-    pc "sed -i 's/^VERSION=[0-9]*$/VERSION=75/' /usr/local/sbin/kiwi-client-agent"; s=$(within 300 pc_new_text); check $? "its agent is this checkout's ($s)"
+    pc "sed -i 's/^VERSION=[0-9]*$/VERSION=75/' /usr/local/sbin/kiwi-client-agent; sed -n 's/^echo \"agent \([0-9]*\)\"$/\1/p' /etc/kiwi-client/facts.sh > /var/lib/kiwi-client/agent.want"; s=$(within 300 pc_new_text); check $? "its agent is this checkout's ($s)"
     [ "$(stranger adv)" = 200 ] || kiwi ring "$L/fleet.yaml" home public 2>&1 | tail -n 1 | command cut -c1-200
     kiwi unlock "$L/fleet.yaml" $P-pc --away automatic 2>&1 | tail -n 1 | command cut -c1-160; s=$(within 500 pc_two); check $? "Away from home is Automatic ($s): $(pc_slots)"
     for at in before after; do

@@ -1289,6 +1289,9 @@ class Renderer:
         for s in mod.settings:
             ctx.setdefault(s.key, s.default)
         ctx.update(_lower_keys(spec.module_config.get(name) or {}))
+        if name == "tang":
+            # Only a fleet supplies the empty machine list for a stopped ring.
+            ctx["stopped_profile"] = READY if spec.secrets is None or isinstance(spec.secrets, Secrets) else ""
         if name == "vpn-client":
             # The client keeps the same mount when the tunnel moves. Any one of its masters may need a lookup.
             for entry in ctx.get("standby_endpoints") or []:

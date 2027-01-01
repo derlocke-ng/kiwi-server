@@ -446,7 +446,7 @@ class TestTheControlNodeSaysIt(StoreBase):
         self.f = self.fleet({"defaults": self.base_defaults(), "hosts": {"crumble": {}, "damson": {"unlock": {"rings": ["infra"], "threshold": 1}}}})
         self.init()
         self.c = controlmod.Control(self.f.path, kiwi_cmd=[sys.executable, "-c", "print('{}')"], run_dir=os.path.join(self.tmp, "ram"))
-        self.c._back = lambda name: None
+        self.c._back = lambda name, *a, **k: None
         self.c.publish = lambda *a, **k: None
         self.fl = config.Fleet.load(self.f.path)
 

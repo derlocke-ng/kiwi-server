@@ -907,9 +907,10 @@ def reboot(fleet, roles, hosts, renderer, me=None, run=None, reach=None, sleep=t
             if h.name != me:
                 util.say("%s: rebooting" % h.name)
             script = systems.restart_now(h, manual=bool(why)) + reason + power.DO["restart"] + power.RESULT
-            take.pending = mine
+            take.pending = False
             try:
                 with before_restart(h) if before_restart else contextlib.nullcontext():
+                    take.pending = mine
                     if why:
                         send_restart(run, tgt, script)
                         util.say("%s: not waited for: %s" % (h.name, why))

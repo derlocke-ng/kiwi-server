@@ -3000,16 +3000,19 @@ def _send_restart(host, runner, argv, key, until):
             return subprocess.CompletedProcess(e.cmd, 255, e.output, e.stderr)
 
     from . import config
-    with window_lock(host.fleet, host.name):
-        # The tunnel check can take minutes. A later pause or power off wins.
-        fleet = config.Fleet.load(host.fleet.path)
-        current = fleet.hosts.get(host.name)
-        if current is None or not ssh_only(current) or restart_until(fleetstate.read(fleet.dir), host.name, fleet) != until:
-            fleetstate.change(fleet.dir, lambda st: end_restart(st, host.name, until))
-            raise KiwiError(RESTART_REFUSED % host.name)
+    # A lock of its own: a boot system that hangs holds it for minutes, and a person's Unlock disk or Reboot must not wait for that.
+    with util.dir_lock(host.fleet.resolve_path("output"), ".unlock-send-" + host.name):
+        with window_lock(host.fleet, host.name):
+            # The tunnel check can take minutes. A later pause or power off wins.
+            fleet = config.Fleet.load(host.fleet.path)
+            current = fleet.hosts.get(host.name)
+            if current is None or not ssh_only(current) or restart_until(fleetstate.read(fleet.dir), host.name, fleet) != until:
+                fleetstate.change(fleet.dir, lambda st: end_restart(st, host.name, until))
+                raise KiwiError(RESTART_REFUSED % host.name)
         result = _send_password(host, attempt, argv, key)
         if result.returncode != 255 or GIVEN.encode() in (result.stdout or b""):
-            fleetstate.change(fleet.dir, lambda st: end_restart(st, host.name, until))
+            with window_lock(fleet, host.name):
+                fleetstate.change(fleet.dir, lambda st: end_restart(st, host.name, until))
         return result
 
 

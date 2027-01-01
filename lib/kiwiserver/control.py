@@ -16343,13 +16343,16 @@ class Control:
                         continue
             except (KiwiError, OSError, KeyError, TypeError, AttributeError):
                 continue
+            try:
+                job = self.start("unlock", [name], user="control", at="restart-window" if said else "no-emergency")
+            except (KiwiError, OSError) as e:       # (the other machines' come all the same, this one's with the next look)
+                util.warn("Kiwi could not start to unlock %s: %s" % (name, str(e).splitlines()[-1][:160] if str(e) else ""))
+                continue
             if said:
-                job = self.start("unlock", [name], user="control", at="restart-window")
                 self._restart_jobs[name] = (said, job, tries + 1)
                 with contextlib.suppress(OSError):
                     self._opened_beside[name] = os.path.getmtime(os.path.join(self.reports_dir, name + ".last"))
             else:
-                job = self.start("unlock", [name], user="control", at="no-emergency")
                 self._opened_beside[name] = report
             started.append(job)
         return started

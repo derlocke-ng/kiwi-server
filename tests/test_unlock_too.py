@@ -275,6 +275,8 @@ class TestUnlockToo(t.Base):
             try:
                 self.assertTrue(sending.wait(5))
                 self.assertIn("pear", cli.fleet_state(self.f)["unlock_restarts"])
+                with util.dir_lock(self.f.resolve_path("output"), ".unlock-pear", timeout=0):
+                    pass            # (a person's Unlock disk or Reboot needs this one, and a boot system can hang for minutes)
                 second = pool.submit(unlock.type_key, h, restart=until)
                 with self.assertRaises(TimeoutError):
                     second.result(timeout=0.2)
@@ -686,6 +688,26 @@ class TestUnlockToo(t.Base):
         with self.assertRaises(util.KiwiError):
             self.several(mock.Mock(side_effect=cli.carefulmod.RestartHeld("Busy.")))
         self.assertFalse(cli.fleet_state(self.f).get("unlock_restarts"))
+
+    def test_several_from_a_computer_wait_for_nobody_to_unlock_them(self):
+        del os.environ["KIWI_CONTROL_JOB"]
+        with mock.patch.object(cli, "forward_to_control", return_value=False), mock.patch.object(cli.carefulmod, "reboot") as reboot, \
+                mock.patch.object(cli, "unlock_too", return_value=[]):
+            cli.cmd_power(self.parser.parse_args(["power", self.f.path, "pear", "fig", "restart", "--yes"]))
+        self.assertEqual(reboot.call_args.kwargs["opened"], set())
+        self.assertNotIn("before_restart", reboot.call_args.kwargs)
+
+    def test_one_job_that_cannot_start_holds_nobody_else_up(self):
+        for name in ("fig", "pear"):
+            self.reboot(name)
+        self.c.start = mock.Mock(side_effect=lambda what, hosts, **kw: "job" if hosts == ["pear"] else self.fail_busy())
+        with mock.patch.object(util, "warn") as warn:
+            self.assertEqual(self.c._open_beside_jobs(), ["job"])
+        self.assertIn("fig", warn.call_args.args[0])
+
+    @staticmethod
+    def fail_busy():
+        raise util.KiwiError("another process holds the lock")
 
     def test_a_skipped_machine_gets_no_request(self):
         def reach(name, script):

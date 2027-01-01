@@ -16515,7 +16515,8 @@ def reboot_several(args, fleet, roles, ms, hosts):
     if forward_to_control(fleet, "reboot", names, "", at="no-unlock" if getattr(args, "no_unlock", False) else ""):
         return
     skip = getattr(args, "no_unlock", False)
-    later = {h.name for h in hosts if not skip and me not in (None, h) and unlock.ssh_only(h)}
+    # (only the control node's own job has somebody who unlocks them later: unlock_too)
+    later = {h.name for h in hosts if not skip and me not in (None, h) and unlock.ssh_only(h) and os.environ.get("KIWI_CONTROL_JOB")}
     opened = unlock_too(fleet, roles, ms, [h for h in hosts if h.name not in later], skip=skip)
     r = Renderer(fleet, roles, out_dir_for(args, fleet), None, ms)
     r.scan()
@@ -16609,8 +16610,8 @@ def cmd_power(args):
                     _others_carry(host, fleet.masters(), {})
                 except (KiwiError, OSError) as e:
                     util.warn("%s. Restarting %s may leave the VPN down until it returns." % (str(e).rstrip("."), host.name))
-                take.pending = True  # Asynchronous. The machine ends this turn at boot.
             with _restart_window(fleet, roles, ms, host) if args.action == "restart" and not skip else contextlib.nullcontext():
+                take.pending = pair  # Asynchronous. The machine ends this turn at boot.
                 powermod.run(host, args.action, args.ssh)
         except (KiwiError, OSError, KeyboardInterrupt) as e:
             if carefulmod.restart_refused(e):

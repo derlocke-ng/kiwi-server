@@ -49,7 +49,9 @@ PLAIN_THERE = r"""plain_there() {
 # those where btrfs and ext4 (on the disk itself or in a first partition) keep a copy of their superblock. Read past the
 # cache, whole: a disk that gives read errors shows nothing either (the review of #1003). In a POSIX shell; also in the role,
 # under set -e. FROM: only from that megabyte on.
-LOOK_SH = r"""kiwi_look() {     # DISK [FROM]
+# Ubuntu 26.04 brings a dd of its own that cannot read past the cache on many disks ("Invalid input"). GNU's is there as gnudd.
+LOOK_SH = r"""! command -v gnudd > /dev/null || dd() { gnudd "$@"; }
+kiwi_look() {     # DISK [FROM]
     kl_size=$(blockdev --getsize64 "$1" 2>/dev/null) || kl_size=0
     kl_size=${kl_size:-0}
     [ "$kl_size" -ge 1048576 ] && kl_s=$(wipefs -n "$1" 2>/dev/null) || { echo unreadable; return 0; }
@@ -70,6 +72,98 @@ kiwi_blocks() {     # BYTES FROM: the megabytes of a disk of this size that are 
                 out(64); out(65); out(128); out(129); for (i = n - 4; i <= n; i++) if (i >= 0) out(i) }'
 }
 """
+
+
+# The role on install media may have written the stack's own files. stack.env lists them.
+# Any other file, even one in a stopped container's volume, rules out changing the folders.
+NO_APP_DATA = r"""set -eo pipefail
+env=/etc/kiwi-server/stack.env
+[[ ! -s /etc/kiwi-server/disks/table ]]
+files=
+if [[ -f $env ]]; then
+    old=$(sed -n 's/^STACK_DIR=//p' "$env" | tr -d '"')
+    [[ $old == "$1" ]]
+    files=$(sed -n 's/^STACK_FILES="\(.*\)"$/\1/p' "$env")
+fi
+for dir in "$@"; do
+    [[ $dir == /* && ! -L $dir ]] || exit 1
+    [[ -e $dir ]] || continue
+    [[ -d $dir ]]
+    find "$dir" ! -type d -printf '%P\0' | while IFS= read -r -d '' path; do
+        [[ $dir == "$1" && " $files " == *" $path "* && $path != *" "* && ! -L $dir/$path ]] || exit 1
+    done
+done
+for dir in /var/lib/docker/volumes /var/lib/containers/storage/volumes; do
+    [[ -d $dir ]] || continue
+    content=$(find "$dir" -mindepth 3 -print -quit)
+    [[ -z $content ]]
+done
+"""
+
+
+def app_check(host):
+    raw = host.role_settings_raw
+    paths = [raw.get("docker_dir") or "/home/user/docker", PLACE]
+    downloads = (raw.get("downloader") or {}).get("download_dir")
+    if downloads:
+        paths.append(downloads)
+    return "timeout 10 bash -c %s bash %s || { echo kiwi-occupied; exit 0; }\n" % (shlex.quote(NO_APP_DATA), shlex.join(paths))
+
+
+# Only for the controller's first look. LOOK_SH has already computed the hashes of the full
+# and partial blocks for both fill bytes. Require the same fill throughout, even on a short read.
+SAMPLE_SH = r"""set -eo pipefail
+kiwi_look "$1"
+[[ $kl_s == 0 && -n $kl_none && $kl_got != *unreadable* ]] || exit 0
+mapfile -t empty <<< "$kl_none"
+mapfile -t hashes <<< "$kl_got"
+fill=0
+[[ ${hashes[0]} == "${empty[0]}" ]] || fill=1
+n=0
+for block in $(kiwi_blocks "$kl_size" 0); do
+    expected=$fill
+    (( block < kl_size / 1048576 )) || expected=$((fill + 2))
+    [[ ${hashes[n]} == "${empty[expected]}" ]] || exit 0
+    n=$((n + 1))
+done
+(( n > 0 && n == ${#hashes[@]} )) || exit 0
+byte='\000'
+(( fill == 0 )) || byte='\377'
+edge=$((64 << 20))
+step=65536
+samples() {
+    dd if="$1" bs=1M iflag=direct,skip_bytes,count_bytes,fullblock skip="$2" count="$3" status=none || exit 1
+}
+# Count only matching bytes. An early EOF cannot give the requested count.
+if (( kl_size <= 2 * edge )); then
+    count=$(samples "$1" 0 "$kl_size" | LC_ALL=C tr -cd "$byte" | wc -c)
+    (( count == kl_size )) || exit 0
+else
+    count=$({
+        samples "$1" 0 "$edge"
+        for ((i=1; i<1024; i++)); do
+            samples "$1" "$((kl_size / 4096 * i / 1024 * 4096))" "$step"
+        done
+        samples "$1" "$((kl_size - edge))" "$edge"
+    } | LC_ALL=C tr -cd "$byte" | wc -c)
+    (( count == 2 * edge + 1023 * step )) || exit 0
+fi
+echo uniform
+"""
+
+
+def sample_script(drive, seconds):
+    """Check that the stable name still points to this unused whole disk before reading it."""
+    check = r"""set -e
+real=$(readlink -f "$1")
+[[ $real == "$2" && $(blockdev --getsize64 "$1") == "$3" ]]
+sys=$(readlink -e "/sys/class/block/${real##*/}")
+[[ $sys != */usb[0-9]*/* && ! -e $sys/partition ]]
+held=$(ls -A "$sys/holders")
+[[ -z $held ]]
+"""
+    return "timeout -s KILL %d bash -c %s bash %s %s %d" % (
+        seconds, shlex.quote(check + LOOK_SH + SAMPLE_SH), shlex.quote(drive["id"]), shlex.quote(drive["path"]), drive["size"])
 
 
 def look_of(words):

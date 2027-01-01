@@ -316,6 +316,8 @@ def unknown_keys(block, roles, where):
     known = set(DEFAULTS) | set(roles or ())
     if where == "defaults":
         known.update(("network_label", "outside_name"))
+    else:
+        known.add("auto_data_disk")
     errs = []
     for k in block:
         if k in known:

@@ -620,7 +620,7 @@ def by_id(pairs):
     return out
 
 
-def disks_of(text, bypath=None, signs=None, byid=None):
+def disks_of(text, bypath=None, signs=None, byid=None, internal=False):
     """Each whole disk a machine has, from its lsblk report (docs/design/disks.md): {name, path, id, size, model,
     serial, wwn, tran, usb, is, mounts, parts, holds, mark}. `is`: system (it carries what the machine runs on), data (a
     filesystem of it is mounted elsewhere: a data disk), empty (no partition, no filesystem, no partition table:
@@ -643,11 +643,18 @@ def disks_of(text, bypath=None, signs=None, byid=None):
     for d in devs:
         if d.get("type") != "disk" or str(d.get("name") or "").startswith(("zram", "loop", "sr", "ram")):
             continue
+        path = str(d.get("path") or "/dev/" + str(d.get("name") or ""))
+        if internal:
+            name, link = str(d.get("name") or ""), (byid or {}).get(path, "")
+            model = " ".join(str(d.get(k) or "") for k in ("vendor", "model", "media"))
+            if (d.get("pttype") or d.get("holders") or d.get("mountpoint") or d.get("ro") or d.get("rm") is None
+                    or d.get("tran") in ("mmc", "sd", "usb") or name.startswith("mmcblk") or card.NOT_DRIVES.fullmatch(name)
+                    or link.startswith("usb-") or card.CARD_WORDS.search(re.sub(r"[_/-]", " ", model + " " + link))):
+                continue
         all_ = list(walk(d))
         mounts = [m for x in all_ for m in (x.get("mountpoints") or []) if m]
         fs = [x.get("fstype") for x in all_ if x.get("fstype")]
         ids = [v for x in all_ for v in (x.get("uuid"), x.get("ptuuid")) if v]
-        path = str(d.get("path") or "/dev/" + str(d.get("name") or ""))
         usb = d.get("tran") == "usb" or bool(d.get("rm"))
         look = datadisk.look_of((signs or {}).get(path))
         if any(m in SYSTEM_MOUNTS or m.startswith("/sysroot") for m in mounts):

@@ -203,7 +203,21 @@ def _read(fleet, listed):
     their place (util.whole)."""
     def read(_dir):
         files, without = listed(fleet)
-        return [(name, *_content(path)) for path, name in files], without
+        saved = []
+        for path, name in files:
+            data, mode, when = _content(path)
+            if name == os.path.basename(fleet.path) and b"auto_data_disk" in data:
+                # A restore never repeats the first apply's choice, even from a backup taken before it.
+                from . import fleettext, form
+                text = data.decode()
+                doc = form.Doc.parse(text)
+                for host in doc.hosts():
+                    if "auto_data_disk" in doc.block(host):
+                        doc.set(host, ("auto_data_disk",), None)
+                        text = fleettext.drop(text, ["hosts", host, "auto_data_disk"]) or doc.dump()
+                data = text.encode()
+            saved.append((name, data, mode, when))
+        return saved, without
     return util.whole(fleet.dir, read)
 
 

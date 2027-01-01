@@ -16621,7 +16621,7 @@ def cmd_netboot(args):
 
 def _can_send_password(host, control):
     """Can the control node use a recorded password and boot key on a known route?"""
-    return (control not in (None, host) and unlock.password_over_ssh(host) and bool(unlock._boot_key_of(host))
+    return (control not in (None, host) and unlock.password_over_ssh(host) and unlock.password_reaches(host) and bool(unlock._boot_key_of(host))
             and (unlock.reached_at_boot(host, control) or any(via for _, _, via in unlock.ways_in(host))))
 
 

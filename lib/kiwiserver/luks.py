@@ -97,7 +97,7 @@ required_part() (       # TOKEN, as slot_token gives it or `clevis encrypt`
         [ -n "$(need "$head")" ] || exit 1
         [ "$(need "$head")" -gt 1 ] || continue
         asked=1
-        printf %s "$part" | timeout 40 clevis decrypt >/dev/null 2>&1 && exit 0
+        printf %s "$part" | timeout "${2:-40}" clevis decrypt >/dev/null 2>&1 && exit 0
     done
     [ -z "$asked" ]
 )
@@ -110,7 +110,7 @@ token_sum() { local jwe; jwe=$(slot_token "$1" "$2") && [ -n "$jwe" ] && printf 
 tang_answers() {
     local token
     token=$(printf x | clevis encrypt sss "$1" -y 2>/dev/null) && [ -n "$token" ] \
-        && printf %s "$token" | timeout 40 clevis decrypt >/dev/null 2>&1 && required_part "$token"
+        && printf %s "$token" | timeout "${2:-40}" clevis decrypt >/dev/null 2>&1 && required_part "$token" "${2:-40}"
 }
 luks1() { [ "$(LC_ALL=C cryptsetup luksDump "$1" 2>/dev/null </dev/null | sed -n 's/^Version:[[:space:]]*//p')" = 1 ]; }         # DEVICE
 no_room="The new binding does not fit the LUKS header."

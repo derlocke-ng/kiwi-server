@@ -17,7 +17,7 @@ import re
 import threading
 import time
 
-from . import emergencylogin, handover, health, people as peoplemod, persons as personsmod, providers, store as storemod, titles, util
+from . import emergencylogin, fleetstate, handover, health, people as peoplemod, persons as personsmod, providers, store as storemod, titles, util
 from .util import KiwiError
 
 PERSON = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")       # (an account's name is one too; control.PERSON)
@@ -207,6 +207,18 @@ def own_word(host, app):
     return {"key": "own:%s/%s" % (host, app), "title": "Admin login: %s" % app, "why": "Set in the app: change it there", "do": "logins:%s" % host}
 
 
+def signout_words(waits):
+    """The retry list in the record. The page can show the same list as separate rows."""
+    return " ".join("Kiwi will retry the sign-out in %s on %s." % (peoplemod.TITLES.get(app, app), host)
+                    for host, _, app in (key.partition("/") for key in waits or [])) or "Kiwi will check the apps again."
+
+
+def _pid(value):
+    if not isinstance(value, str) or not peoplemod.ID.fullmatch(value):
+        raise KiwiError("Kiwi could not check the account ID.")
+    return value
+
+
 def leaving(recs):
     """Those of `recs` without an account, for Controllers: Accounts lists the others."""
     return [x for x in recs or [] if not any(s["key"] == "account" for s in x["steps"])]
@@ -258,10 +270,10 @@ class Offboarding:
                 frozenset(r["name"] for r in recs))
 
     # ---- what would be done -------------------------------------------------------------
-    def view(self, name):
+    def view(self, name, ids=None):
         """{name, display, account, admin, controllers, shared, unset, devices, steps, hand, record}: what offboarding this
         person does, or, once it is under way, how far it is (`record`). `account`: do they have one? `unset`: the controllers
-        without a person: one of them may be theirs."""
+        without a person: one of them may be theirs. `ids` (a dict) gets the accounts' ids as they were read for it."""
         name = str(name or "").strip().lower()
         if not PERSON.fullmatch(name):
             raise KiwiError(personsmod.NAME_RULE)
@@ -278,7 +290,7 @@ class Offboarding:
                     if any(n in disks for n in names):
                         step["disk_waits"] = {n: disks[n] for n in names if n in disks}
             return {"name": name, "display": rec.get("display") or name, "record": rec, "account": any(s["key"] == "account" for s in rec["steps"])}
-        people, whose = self._people(), self.c.persons()
+        people, whose = self._people(ids), self.c.persons()
         account = next((p for p in people if p["name"] == name), None)
         person, things = account or {}, whose.theirs(name)
         if account is None and not things["controllers"] and not things["devices"]:
@@ -356,20 +368,19 @@ class Offboarding:
                 out.append(dict(line, key="give:" + x["key"], group="take", why=short("%s: %s" % (x["has"], handover.BY_HAND[x["app"]]), handover.BY_HAND[x["app"]])))
             if x["own"] and (x["machine"], x["app"]) not in listed:
                 out.append(dict(line, key="local:" + x["key"], title="%s user %s" % (app, x["own"]), why="Disable it: this user has its own password"))
-        if not alone:
-            at = self._addresses()
-            for (h, m), site in sorted(at.items()):
-                if m == "vault" and self._signs_in(h, m):
-                    out.append({"key": "give:%s@%s" % (m, h), "group": "take", "title": titles.title(m), "why": handover.BY_HAND[m], "do": "https://" + site, "open": "Open Vaultwarden"})
+        if not alone and any("vault" in (h.get("modules") or []) for h in (self.c.fleet_info() or {}).get("hosts") or []):
+            from . import cli
+            with contextlib.suppress(KiwiError, OSError, ValueError, KeyError):
+                fleet = self.c.with_apps()[0]
+                peoplemod.connected(fleet, fleet.hosts.values())
+                at = self._addresses()
+                for h, m in peoplemod.apps(fleet.hosts.values()):
+                    if m == "vault" and not h.standby_of:
+                        # The site list is empty without a VPN. Use the same address as Enable single sign-on.
+                        site = at.get((h.name, m)) or cli.CONNECTABLE[m][1](h.module_settings[m], h)
+                        out.append({"key": "give:%s@%s" % (m, h.name), "group": "take", "title": titles.title(m),
+                                    "why": handover.BY_HAND[m], "do": "https://" + site, "open": "Open Vaultwarden"})
         return out
-
-    def _signs_in(self, host, app):
-        """Does this app sign people in with the network's accounts?"""
-        with contextlib.suppress(KiwiError, OSError, ValueError, KeyError):
-            fleet = self.c.with_apps()[0]
-            peoplemod.connected(fleet, fleet.hosts.values())
-            return bool((fleet.hosts[host].module_settings.get(app) or {}).get("accounts_client"))
-        return False
 
     def _apps(self):
         """([(machine, app)] whose admin password somebody set in the app, [(machine, app, address)] that hold API keys of their admin,
@@ -393,12 +404,15 @@ class Offboarding:
                 out.setdefault((h["name"], health.module_of(site)), site)
         return out
 
-    def _people(self):
+    def _people(self, ids=None):
         """The accounts as Accounts shows them; none in a network without the accounts app, or while its machine is not installed yet.
-        Accounts that do not answer: KiwiError, since somebody may have one."""
+        Accounts that do not answer: KiwiError, since somebody may have one. `ids` gets each one's id, by its name."""
         if not self.c.has_accounts() or self.c.accounts_wait():
             return []
-        return ui_people(self.c.accounts_read("list") or [])
+        raw = self.c.accounts_read("list") or []
+        if ids is not None:
+            ids.update({(p.get("name") or [""])[0]: (p.get("uuid") or [""])[0] for p in raw})
+        return ui_people(raw)
 
     def _found(self, rec):
         """What the rotation of the service secrets found: an app whose admin password somebody set in the app keeps it. Its line
@@ -441,12 +455,14 @@ class Offboarding:
             raise util.NamedError("no-such-account", "there is no account called %s" % name)
         return person
 
-    def _gone(self, name, fresh=False):
-        """Is there no such account any more (Delete… in Accounts meanwhile)? Accounts that do not answer: KiwiError."""
+    def _entry(self, name, fresh=False, pid=""):
+        """The account with its id, or None if it was deleted meanwhile. With `pid` by that alone: it may have another name by now."""
         if fresh:
             self.c.accounts_anew("list")
         got = self.c.accounts_read("list")
-        return got is not None and not any((p.get("name") or [""])[0] == name for p in got)
+        if got is None:
+            raise KiwiError("The accounts did not answer.")
+        return next((p for p in got if ((p.get("uuid") or [""])[0] == pid if pid else (p.get("name") or [""])[0] == name)), None)
 
     def _disks(self):
         """(the machines, the desktops) whose LUKS password the network keeps."""
@@ -563,7 +579,8 @@ class Offboarding:
         record's write on their controllers and their account are refused here (Control.barred) and their logins are
         over; the keys leave the store and the accounts disable them with the next tick (soon)."""
         self._in_charge()
-        v = self.view(name)
+        ids = {}
+        v = self.view(name, ids)
         name = v["name"]
         if v["record"]:
             raise KiwiError("%s is being offboarded already" % name)
@@ -576,7 +593,12 @@ class Offboarding:
         # record says so: `also`)
         also = [s["key"] for s in v["steps"] if s.get("with") in chosen and s["key"] not in chosen]
         chosen += also
-        steps = [{"key": "account", "title": "Account", "state": "waiting"}] if v["account"] else []
+        steps = []
+        if v["account"]:
+            pid = ids.get(name, "")
+            with contextlib.suppress(KiwiError):       # (accounts that went away since view() read them hold nobody's leaving up)
+                pid = ((self._entry(name) or {}).get("uuid") or [""])[0] or pid
+            steps.append({"key": "account", "title": "Account", "state": "waiting", "pid": pid})
         steps += [{"key": "controller:%s" % c["name"], "title": c["name"], "state": "waiting"} for c in v["controllers"]]
         steps += [{"key": "device:%s" % d, "title": d, "state": "waiting"} for d in v["devices"]]
         gives, left = self._gives(v, over)
@@ -681,13 +703,14 @@ class Offboarding:
             self.c.offboard_work.release()
         return started
 
-    def _step(self, name, key, only=None, **change):
+    def _step(self, name, key, only=None, hand=(), **change):
         """One step's change into the record as it is kept now (`only`: while it still is in that state)."""
         with self.c.offboard_lock:
             rec = self.under_way(name)
             s = next((s for s in (rec or {}).get("steps") or [] if s["key"] == key), None)
             if s is not None and (only is None or s["state"] == only):
                 s.update(change)
+                rec["hand"].extend(hand)
                 self._write(rec)
 
     def _access_left(self):
@@ -700,12 +723,22 @@ class Offboarding:
         Outside the record's lock: a controller's key leaves the store after the job that runs. A VPN device is taken
         off the masters' VPN servers before anything waits, and again with every look of the loop (cut)."""
         self.cut(asked)
+        account = next((s for s in rec["steps"] if s["key"] == "account"), None)
+        if account and (account["state"] in ("begun", "ok") or account["state"] == "failed" and account.get("disabled") is not None):
+            # An older release marked the command itself done. Keep its time and all the jobs already started.
+            self._signouts(rec, account)
         for s in [s for s in rec["steps"] if s["state"] == "waiting" and s["key"].partition(":")[0] in ACCESS]:
             kind, _c, what = s["key"].partition(":")
             try:
                 with self.c.done_for(rec["by"], rec.get("person")):
                     if kind == "account":
-                        self._account(rec)
+                        if s.get("disabled") is not None:       # Retry after the apps timed out
+                            self.c.people_soon()
+                        else:
+                            s["pid"] = self._account(rec)
+                        s["disabled"] = int(self.c.clock())
+                        self._signouts(rec, s)
+                        continue
                     elif kind == "controller":
                         self.c.withdraw_invites_of(what)
                         if what in dict(self.c.controllers()):
@@ -717,20 +750,101 @@ class Offboarding:
                 self._step(rec["name"], s["key"], only="waiting", state="failed", at=int(self.c.clock()), error=str(e)[:300])
 
     def _account(self, rec):
-        """Disabled and without a role. Its logins here first: the accounts may not answer. One that was deleted
-        meanwhile is done."""
+        """Disable the account, remove its roles and return its id for the apps' replies."""
         name = rec["name"]
         self.c.sessions_end(name, "offboarded")
-        if self._gone(name):
-            return
+        step = next((s for s in rec.get("steps", ()) if s["key"] == "account"), {})
+        # By its id: an account with another name by now is theirs all the same, and somebody else's with this name is not
+        entry = self._entry(name, fresh=True, pid=step.get("pid") or "")
+        if entry is None:
+            return _pid(step.get("pid"))
+        pid, now = _pid((entry.get("uuid") or [""])[0]), (entry.get("name") or [""])[0]
+        if now != name:
+            if not isinstance(now, str) or not PERSON.fullmatch(now):
+                raise KiwiError("Kiwi could not check the account's name.")
+            self.c.sessions_end(now, "offboarded")
+            name = now
         try:
-            self.c.accounts("disable", name, user=rec["by"])
+            answer = self.c.accounts("disable", name, user=rec["by"])
         except KiwiError:
-            if self._gone(name, fresh=True):
-                return
+            if self._entry(name, fresh=True, pid=pid) is None:
+                return _pid(pid)
             raise
+        if not isinstance(answer, dict) or answer.get("name", name) != name or type(answer.get("active")) is not bool:
+            raise KiwiError("Kiwi could not confirm that the account is disabled.")
+        if answer["active"]:
+            raise KiwiError("The account is still active.")
+        pid = _pid(answer.get("id", pid))
+        if step.get("pid") and pid != step["pid"]:      # (renamed in this second, and somebody else took the name: the next try finds them by the id)
+            raise KiwiError("Kiwi could not check the account ID.")
+        if step and pid != step.get("pid"):
+            # Removing a role can fail, and the account may disappear before the retry.
+            self._step(rec["name"], "account", only="waiting", pid=pid)
         for group in self._role_groups(name):
             self.c.accounts("member", group, name, "off", user=rec["by"])
+        return pid
+
+    def _signouts(self, rec, s):
+        """Read the background worker's receipts without waiting for any machine or holding the record lock."""
+        now = int(self.c.clock())
+        since = s.get("disabled", s.get("at", now))
+        pid = s.get("pid", "")
+        confirmed = s["state"] == "ok" and "disabled" in s and bool(pid)
+        opened, hand, actions = {}, [], {}
+        # A machine can disappear between the choice of a recipient and the first check.
+        waiting = set(s.get("waits") or [])
+        for step in rec["steps"]:
+            if step["key"].startswith("over:") and step["state"] not in SETTLED:
+                app, _, host = step["key"][5:].partition("@")
+                waiting.add("%s/%s" % (host, app))
+        try:
+            if not pid:
+                entry = self._entry(rec["name"], fresh=True)
+                if entry is None and s["state"] == "ok" and "disabled" in s:
+                    return
+                pid = _pid(((entry or {}).get("uuid") or [""])[0])       # (gone, and nobody knows its id: no app's reply is surely about it)
+            kept = fleetstate.read(self.c.fleet_dir, strict=True).get("people") or {}
+            if peoplemod.enabled_again(kept, rec["name"], pid):
+                self._step(rec["name"], "account", only=s["state"], state="failed", disabled=None, waits=[], at=now,
+                           why="", error="The account was enabled again.")
+                return
+            if confirmed:
+                return
+            fleet, _, unknown = self.c.with_apps()
+            hosts = [h for h in fleet.hosts.values() if h.name not in unknown]
+            peoplemod.connected(fleet, hosts)
+            left = peoplemod.pending_ends(kept, peoplemod.apps(hosts), rec["name"], pid, waiting, opened)
+            for key, reason in opened.items():
+                host, _, app = key.partition("/")
+                if app == "vault" and reason == "byhand":
+                    left.remove(key)
+                    if not any(h["key"] == "end:" + key for h in rec["hand"]):
+                        hand.append({"key": "end:" + key, "title": peoplemod.TITLES[app], "done": False,
+                                     "why": "Disable the user on the admin page.",
+                                     "info": "The master password still works on %s. Set an admin token if the page is off." % host})
+                elif reason == "shared":
+                    actions[key] = "Check who uses this shared login."
+                elif reason.startswith("links "):
+                    actions[key] = "Close the public link." if reason == "links 1" else "Close the public links."
+            if unknown and not left:
+                left = None
+        except (KiwiError, OSError, ValueError, KeyError):
+            if confirmed:
+                return
+            left = sorted(waiting) or None
+        change = dict(disabled=since, pid=pid, waits=left, why="", error="")
+        if actions or s.get("actions"):
+            change["actions"] = actions
+        if left == []:
+            change.update(state="ok", at=s["at"] if s["state"] == "ok" and "at" in s else now)
+        else:
+            why = signout_words(left)
+            if now - since >= REPORT_WAIT:
+                change.update(state="failed", at=s.get("at", now), error=why)
+            else:
+                change.update(state="begun", why=why)
+        if hand or any(s.get(k) != v for k, v in change.items()):
+            self._step(rec["name"], "account", only=s["state"], hand=hand, **change)
 
     def _role_groups(self, name):
         """The groups that give this account a role (may.GROUPS), as the accounts say it now: enabled again, it has none."""
@@ -763,7 +877,7 @@ class Offboarding:
                         s.update(state="waiting")
                     else:
                         s.update(state="failed", at=int(self.c.clock()), error="Cut off %d times" % TRIES)
-                elif s["state"] == "begun":
+                elif s["state"] == "begun" and s["key"] != "account":
                     self._settle(rec, s)
                 elif s["state"] == "failed" and (
                         (s["key"] == "seed" and (s.get("error", "").startswith("No report since: ")      # (it may report yet)
@@ -871,8 +985,11 @@ class Offboarding:
                          and not t.get("pins") and not t.get("waits")]
                 if first:               # (a new seed before the desktops' LUKS passwords, which derive from it; their user off before its things go)
                     continue
-                if kind == "over" and any(t["key"] == "account" and t["state"] != "ok" for t in rec["steps"]):
-                    continue            # (their access ends first, also in this app)
+                if kind == "over":
+                    app, _, host = what.partition("@")
+                    if any(t["key"] == "account" and t["state"] != "ok" and
+                           (not t.get("waits") or "%s/%s" % (host, app) in t["waits"]) for t in rec["steps"]):
+                        continue        # Only this app's sign-out holds up its hand-over.
                 if kind == "luks" and s.get("made"):        # made already (Retry): waited for anew, no third password
                     s.update(state="begun", made=int(self.c.clock()), error="")
                     self._write(rec)

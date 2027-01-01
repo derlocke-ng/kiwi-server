@@ -138,8 +138,8 @@ class OnTheMachine(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.t, ignore_errors=True)
         for d in ("bin", "keys", "dev", "mapper", "mnt", "run", "etc", "sbin", "units"):
             os.makedirs(os.path.join(self.t, d))
-        for tool in TOOLS:
-            write(os.path.join(self.t, "bin", tool), "#!/bin/sh\nexec %s %s %s \"$@\"\n" % (sys.executable, os.path.join(HERE, "fake_data_disks.py"), tool))
+        for tool in TOOLS + (("gnudd",) if shutil.which("gnudd") else ()):         # (Ubuntu 26.04 has GNU's dd by that name)
+            write(os.path.join(self.t, "bin", tool), "#!/bin/sh\nexec %s %s %s \"$@\"\n" % (sys.executable, os.path.join(HERE, "fake_data_disks.py"), tool.replace("gnudd", "dd")))
             os.chmod(os.path.join(self.t, "bin", tool), 0o755)
         fake_token.reader(os.path.join(self.t, "bin"), 'clevis luks read-slot -d "$1" -s "$2"')
         self.state = os.path.join(self.t, "state.json")
@@ -206,9 +206,9 @@ class OnTheMachine(unittest.TestCase):
     def table(self, *rows):
         write(os.path.join(self.t, "keys", "table"), "".join("%s %s %s %s\n" % (unlock.data_name(at), uuid, at, way) for at, uuid, way in rows))
 
-    def role_script(self, rows, ways):
+    def role_script(self, rows, ways, bundle=None):
         """The role's part for these data disks (none: what it does without any), on this machine's stand-ins."""
-        lines = "\n".join(rolesmod.mount_lines(rows, ways))
+        lines = "\n".join(rolesmod.mount_lines(rows, ways, bundle))
         # (-E and the trap: as in the role, where a command that fails inside <(…) says that the role stopped)
         return ("set -Eeuo pipefail\ntrap 'echo \"the role stopped: $BASH_COMMAND\" >> %s' ERR\n" % os.path.join(self.t, "stopped") + "ks_die() { echo \"died: $*\"; exit 1; }\nks_say() { echo \":: $*\"; }\n"
                   + lines.replace("$etc/kiwi-server/disks", os.path.join(self.t, "keys")).replace("/dev/mapper/", os.path.join(self.t, "mapper") + "/")
@@ -784,7 +784,7 @@ class TestTheAgent(OnTheMachine):
         write(os.path.join(eng, "current"), "aa bb\n")
         tree = tree or {"pins": {"tang": [{"thp": "T" * 43, "url": u} for u in urls]}, "t": 1}
         write(os.path.join(folder, "tree.json"), json.dumps(tree, separators=(",", ":"), sort_keys=True) + "\n")
-        write(os.path.join(self.t, "bin", "logger"), "#!/bin/sh\nexit 0\n")
+        write(os.path.join(self.t, "bin", "logger"), '#!/bin/sh\necho "$*" >> "$FAKE_LUKS.logged"\n')
         os.chmod(os.path.join(self.t, "bin", "logger"), 0o755)
         env = dict(self.env, KIWI_AGENT_RUN=os.path.join(self.t, "run"), KIWI_DATA_TABLE=os.path.join(self.t, "keys", "table"),
                    KIWI_BOUND_ANEW=os.path.join(self.t, "anew", "bound"))      # (not the /run of the computer that tests)
@@ -861,6 +861,20 @@ class TestTheAgent(OnTheMachine):
                     os.unlink(os.path.join(self.t, "engine", "rings.tried"))
                     self.assertEqual(self.rings([], want).split()[0], "bound")
                     self.assertEqual([c["tree"] for c in self.disk("system")["clevis"].values()], [want])
+
+    def test_ask_before_writing_the_header(self):
+        self.system("system")
+        self.put(system={"slots": [PW, "old"], "clevis": {"1": {"cfg": json.dumps(TREE), "key": "old"}}})
+        self.servers([B], [A])     # only the emergency key answers
+        for _ in range(2):
+            self.assertTrue(self.rings([], EMERGENCY).startswith("waits "))
+            os.utime(os.path.join(self.t, "engine", "rings.tried"), (1, 1))
+        self.assertFalse(self.calls("clevis luks bind") + self.calls("clevis luks unbind"))
+        self.assertFalse(os.path.exists(os.path.join(self.t, "anew")))
+        self.assertEqual(len(util.read_text(self.state + ".logged").splitlines()), 1)
+        self.servers()
+        self.assertTrue(self.rings([], EMERGENCY).startswith("bound "))
+        self.assertEqual(len(self.calls("clevis luks unbind")), 1)
 
     def test_a_note_or_a_token_that_cannot_be_read_counts_for_nothing(self):
         want = self.tree("k1", "k2")
@@ -1184,7 +1198,7 @@ class TestTheRole(OnTheMachine):
         r = self.run_role([(self.dev("a"), at, "xfs", False)], {})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((self.disk("a")["luks"], self.disk("a")["fs"]), (False, "xfs"))
-        self.assertEqual(os.listdir(os.path.join(self.t, "keys")), ["table"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.t, "keys"))), ["details", "table"])
         self.assertIn(" - %s plain\n" % at, util.read_text(os.path.join(self.t, "keys", "table")))
         r = self.run_role([(self.dev("b"), at + "2", "xfs", False)], {})
         self.assertNotEqual(r.returncode, 0)
@@ -1199,6 +1213,7 @@ class TestTheRole(OnTheMachine):
                   + "\nks_data_mounts\n")
         r = subprocess.run(["bash", "-c", script], env=self.env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.t, "keys", "details")))
         self.assertNotIn("kiwi-server", self.etc("fstab") + self.etc("crypttab"))
         self.assertFalse(os.path.exists(os.path.join(self.t, "keys", "table")) or os.path.exists(os.path.join(self.t, "units", "kiwi-data-disks.service")))
 
@@ -1255,10 +1270,12 @@ class TestTheWayBack(OnTheMachine):
                 r = self.run_role(rows + [(self.dev("a"), at, "xfs", True)], ways)      # an apply over SSH: it is a data disk
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 was = self.files()
+                details = util.read_text(os.path.join(self.t, "keys", "details"))
                 self.assertTrue(all(unlock.data_name(at) in x for x in was), was)
                 self.locked("a", at)
                 self.engine(self.role_script(rows, ways), self.role_script(rows + [(self.dev("a"), at, "xfs", True)], ways))
                 self.assertEqual(self.files(), was)
+                self.assertEqual(util.read_text(os.path.join(self.t, "keys", "details")), details)
                 self.assertTrue(os.path.exists(os.path.join(self.t, "units", "kiwi-data-disks.service")))
                 r = self.run_role(rows, ways)       # taken out of the settings: an apply of its own takes its lines out
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -1556,6 +1573,15 @@ class TestTheOpener(OnTheMachine):
             return r.returncode, util.read_text(os.path.join(self.t, "run", "data-disks")).splitlines(), r.stdout
         except OSError:
             return r.returncode, [], r.stdout
+
+    def test_a_comment_in_fstab_cannot_hide_a_plain_disk(self):
+        at = self.p("data")
+        self.table((at, "-", "plain"))
+        self.env["KIWI_FSTAB"] = os.path.join(self.t, "etc", "fstab")
+        write(self.env["KIWI_FSTAB"], "   # %s old entry\n%s %s xfs nofail 0 2\n" % (at, self.dev("a"), at))
+        self.assertEqual(self.look("--once")[1], [at + " unmounted plain"])
+        os.unlink(self.dev("a"))
+        self.assertEqual(self.look("--once")[1], [at + " missing plain"])
 
     def test_each_disk_opened_and_mounted_and_how_each_is(self):
         p = self.p

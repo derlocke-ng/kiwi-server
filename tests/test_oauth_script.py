@@ -20,6 +20,11 @@ cd "${0%/*}"
 case "$*" in
     *recover-account*) echo "new_password: test," ;;
     *"kanidm login") ;;
+    *"person get anna") echo "name: anna"; echo "uuid: aaaaaaaa-1111-4111-8111-111111111111" ;;
+    *"person get ben") echo "name: ben" ;;
+    *"person validity expire-at ben "*) ;;
+    *"person validity expire-at anna "*) ;;
+    *"person delete anna") echo deleted ;;
     *"system oauth2 list -o json")
         printf '['
         comma=''
@@ -63,6 +68,16 @@ esac
 
 
 class TestOauthScript(unittest.TestCase):
+    def test_access_changes_report_the_id_they_changed(self):
+        for internal in (True, False):
+            with tempfile.TemporaryDirectory() as tmp:
+                k = Kanidm(Path(tmp), internal)
+                for op in ("disable", "enable", "delete"):
+                    result = k.call(op, "anna")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout).get("id"), "aaaaaaaa-1111-4111-8111-111111111111")
+                    self.assertNotEqual(k.call(op, "ben").returncode, 0)
+
     def test_names_only_and_a_replacement_is_safe(self):
         with tempfile.TemporaryDirectory() as tmp:
             k = Kanidm(Path(tmp), True)

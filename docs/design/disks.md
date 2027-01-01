@@ -5,10 +5,11 @@ Overview shows them (2.344.0), and **Use for data…** on a disk it reported: an
 data kept as it is, one with data erased after its name was typed; a second data disk at
 `/mnt/data2` (`lib/kiwiserver/datadisk.py`; the command, the API, the page and Kiwi Server); a data
 disk bound to the machine's Tang servers, with no key in a role script (see "How a data disk is
-keyed"). Tried on virtual machines with real disks: `tests/drills/data-disk-vm.py`. Not built yet:
-the switch in *Add machine* with the empty disk used at the first start, the apps' data
-moved onto the first data disk, the apps' data on the data disk from the start, and a missing data
-disk as a problem with its model and size. It replaces the data-partition proposal of 17 Nov.
+keyed"); an empty disk of a new machine used at its first apply, with the apps' folders on it ("New
+machines"); a missing data disk as a problem with its model and size. Tried on virtual machines with
+real disks: `tests/drills/data-disk-vm.py`, `data-disk-apps.py` and `first-disk-vm.py`. Not built yet:
+the apps' data of a machine that runs moved onto its first data disk. It replaces the data-partition
+proposal of 17 Nov.
 
 ## Why
 
@@ -21,17 +22,29 @@ enter there? … make it good and useful."
 
 1. **No RAID.** One disk is one data disk. Two disks are not combined: a failed disk takes no
    other's data with it, and recovery is through the backups, as for everything else.
-2. **The apps keep their data on the data disk** whenever a machine has one.
+2. **The apps keep their data on the data disk** whenever a machine has one. Built for a new machine:
+   their folders (`docker_dir`). Container volumes stay on the system disk (decided on 1 January 2027: to
+   move the runtime's storage is a piece of work of its own, and a database loses nothing on the faster
+   disk): Nextcloud's program files, settings and database, the databases of Immich and Paperless,
+   PrivateBin's pastes, Portainer's data, Unsloth Studio's folder. The backup holds them as before, without caches.
 3. **Nothing is typed.** The disks come from the machine's own report.
 
 ## New machines
 
-*Add machine* has one switch, on by default: **A second disk for data: used when it is empty.**
-At the machine's first start, before its apps start, its role looks for an internal disk that is
-not the system disk, not USB, and **empty** (no partition table, no filesystem). That disk
-becomes the data disk: encrypted like the system disk and opened at boot the same way, mounted
-at `/mnt/data`, and the apps keep their data there from the start. A disk that holds data is
-never touched by itself.
+*Add machine* has one switch, on by default: **Use empty disk** (`auto_data_disk`). At the machine's
+first apply, before its apps start, the control node asks it for its disks (`cli.auto_data_disk`) and
+takes the largest internal one that is not the system disk, not USB, not in a card reader, and
+**empty** (no partition table, no filesystem, nothing in samples of the whole disk). It writes the
+ordinary settings: the disk's line in `mounts`, and `docker_dir` at `/mnt/data/docker`. The disk
+becomes a data disk: encrypted like the system disk and opened at boot the same way, mounted at
+`/mnt/data`, and the apps' folders are there from the start. For a machine set up from its install media the
+control node does the same at its first report. The machine gets its role only after that look: fetched
+before, it would start the apps on the system disk. When the control node cannot log in, the role comes
+once that job has failed, at the latest after 15 minutes. Where the media bring the role themselves, the
+look counts only as long as the apps' folders hold no files. The switch is used up by that one look, whatever it found.
+A disk that holds data is never touched by itself, and nothing is taken on a machine whose apps may
+hold data: adopted, restored, applied before, with an app moved to it, with Data disks or a
+`docker_dir` of a person's own.
 
 ## A machine's Disks section
 

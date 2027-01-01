@@ -337,8 +337,9 @@ def keep(folder_path, name, made, key_text, version, at, own="", window="-", rec
     # of that script would have given it, and the control node notes so: cli.note_runs)
     new = dict(sums, version=version, own=own, how=how, window=window, parts=dict(made.get("parts") or {}),
                print=str(made.get("print") or ""), system=str(made.get("system") or ""), data=str(made.get("data") or ""))
-    if made.get("oauth_left") or old.get("oauth_left"):
-        new["oauth_left"] = made.get("oauth_left") or {}
+    for field in ("oauth_left", "oauth_running"):
+        if field in made or old.get(field):
+            new[field] = made.get(field) or {}
     if {k: (read_sums(folder_path, name) or {}).get(k) for k in new} != new:
         util.write_text(os.path.join(d, "sums"), json.dumps(dict(new, at=int(at))) + "\n", 0o600)
     if record and {k: (read_sums(record, name) or {}).get(k) for k in new} != new:

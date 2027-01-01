@@ -8,7 +8,7 @@ from unittest import mock
 
 import test_kiwiserver as tk
 from test_oauth_script import Kanidm
-from kiwiserver import cli, config, remote, store, util
+from kiwiserver import backup, cli, config, oauth, partmove, people, recovery, remote, store, util
 
 
 class Clients:
@@ -73,8 +73,511 @@ class Clients:
         self.assertEqual(status, rc, out + err)
         return out + err
 
+    def moved(self, public=False):
+        self.seed(public=public)
+        partmove.carry_kept(self.f, "git", self.f.hosts["lime"], self.f.hosts["pear"], [partmove.SIGN_IN])
+        self.network(second=["git"])
+        partmove.left_sign_in(self.f, self.ms, "git", "lime")
+        self.network(["git"], ["git"])
+
+    def apply_secret(self):
+        real, rendered = cli.Renderer.script, []
+
+        def script(renderer, host):
+            result = real(renderer, host)
+            rendered.append(host.module_settings["git"].get("accounts_secret"))
+            return result
+
+        with mock.patch.object(cli.Renderer, "script", script):
+            self.cmd("apply", "lime")
+        secret, = rendered
+        return secret
+
 
 class TestClients(Clients, tk.Base):
+    def test_only_the_file_seen_by_apply_can_be_removed(self):
+        self.seed()
+        self.seed(host="pear")
+        arriving = dict(json.loads(self.saved(host="pear").read_bytes()), origin="pear")
+        self.saved(host="pear").unlink()
+
+        def finish(*args, **kw):
+            self.saved().write_text(json.dumps(arriving))
+            return 0
+
+        with mock.patch.object(remote, "run_apart", tk.apart(finish)):
+            self.cmd("apply", "lime")
+        self.assertTrue((self.idp[False].path / "git-pear").exists())
+        self.assertEqual(json.loads(self.saved().read_bytes()), arriving)
+        self.assertNotIn("lime/git", cli.fleet_state(self.f).get(oauth.LEFT, {}))
+
+    def test_removing_the_destination_in_settings_is_not_an_apply(self):
+        self.moved()
+        self.network(["git"])
+        secret = self.apply_secret()
+        self.cmd("accounts", "connect", "lime", "git")
+        self.cmd("apply", "pear")
+        self.assertNotEqual(secret, "private-oauth")
+        self.assertEqual((self.idp[False].path / "git-lime_2").read_text().strip(), secret)
+
+    def test_a_cleanup_copy_cannot_move_with_a_new_app(self):
+        self.moved()
+        self.assertEqual(partmove.carry_kept(self.f, "git", self.f.hosts["lime"], self.f.hosts["id1"], [partmove.SIGN_IN]), 0)
+        self.assertFalse(self.saved(host="id1").exists())
+        self.assertEqual([partmove.SIGN_IN in partmove.kept_of(self.f, "git", self.f.hosts[n], None) for n in ("lime", "pear")], [False, True])
+
+    def test_connect_does_not_replace_a_running_client(self):
+        self.network(["git"])
+        self.cmd("accounts", "connect", "lime", "git")
+        self.cmd("apply", "lime")
+        self.saved(host="pear").write_bytes(self.saved().read_bytes())
+        self.cmd("accounts", "connect", "lime", "git")
+        self.assertEqual(json.loads(self.saved().read_bytes())["client"], "git-lime_2")
+        self.cmd("apply", "pear")
+        old = self.idp[False].path / "git-lime"
+        self.assertTrue(old.exists())
+        self.rc = 1
+        self.cmd("apply", "lime", rc=1)
+        self.assertTrue(old.exists())
+        self.rc = 0
+        self.cmd("apply", "lime")
+        self.assertFalse(old.exists())
+
+    def test_pieces_confirm_the_client_they_contain(self):
+        from kiwiserver import control, pieces
+        self.network(["git"])
+        self.cmd("accounts", "connect", "lime", "git")
+        folder = os.path.join(self.tmp, "pieces")
+        self.cmd("pieces", "lime", "--out", folder)
+        sums = pieces.read_sums(folder, "lime")
+        self.saved(host="pear").write_bytes(self.saved().read_bytes())
+        self.cmd("accounts", "connect", "lime", "git")
+        c = control.Control(self.f.path, kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, "ram"))
+        with mock.patch.object(control.Control, "pieces_dir", folder):
+            c._note_runs("lime", dict(agent=pieces.WHOLE_AGENT, runs=(sums["plain"], sums["secret"])))
+        self.cmd("apply", "pear")
+        self.assertTrue((self.idp[False].path / "git-lime").exists())
+
+    def test_move_over_a_cleanup_copy(self):
+        data = self.network(["git"]).raw
+        data["hosts"]["plum"] = dict(data["hosts"]["lime"], node=dict(vpn=False, modules=["reverse-proxy", "git"]), network=dict(
+            data["hosts"]["lime"]["network"], address="192.168.1.33/24"))
+        self.f = self.fleet(data)
+        for machine in ("lime", "plum"):
+            self.cmd("accounts", "connect", machine, "git")
+        for src, dst in (("lime", "pear"), ("plum", "lime")):
+            partmove.carry_kept(self.f, "git", self.f.hosts[src], self.f.hosts[dst], [partmove.SIGN_IN])
+            data = self.f.raw
+            data["hosts"][src]["node"]["modules"].remove("git")
+            data["hosts"][dst]["node"]["modules"].append("git")
+            self.f = self.fleet(data)
+            partmove.left_sign_in(self.f, self.ms, "git", src)
+        data["hosts"]["lime"]["node"]["modules"].remove("git")
+        self.f = self.fleet(data)
+        self.cmd("apply", "pear")
+        client = self.idp[False].path / "git-plum"
+        self.assertTrue(client.exists())
+        self.assertEqual(json.loads(self.saved().read_bytes())["client"], client.name)
+        self.cmd("apply", "lime")
+        self.assertFalse(client.exists())
+
+    def test_connect_after_a_move(self):
+        self.moved()
+        original = self.idp[False].path / "git-lime"
+        self.cmd("accounts", "connect", "lime", "git")
+        second = json.loads(self.saved().read_bytes())
+        self.assertNotEqual(second["client"], original.name)
+        self.assertNotEqual(second["secret"], original.read_text())
+        self.assertFalse(any("oauth git-lime " in call for call in self.calls))
+        self.assertEqual(original.read_text(), "private-oauth")
+        self.cmd("accounts", "connect", "lime", "git")
+        self.assertEqual(json.loads(self.saved().read_bytes()), second)
+        self.network(second=["git"])
+        self.cmd("apply", "lime")
+        self.assertFalse((original.parent / second["client"]).exists())
+        self.assertEqual(original.read_text(), "private-oauth")
+        self.assertEqual(json.loads(self.saved(host="pear").read_bytes())["secret"], original.read_text())
+        self.network()
+        self.cmd("apply", "pear")
+        self.assertFalse(original.exists())
+
+    def test_remove_the_moved_app_first(self):
+        self.moved(public=True)
+        self.cmd("accounts", "connect", "lime", "git", "--public")
+        second = json.loads(self.saved(public=True).read_bytes())
+        self.cmd("accounts", "connect", "lime", "git")
+        self.assertEqual(json.loads(self.saved().read_bytes())["client"], "git-lime")
+        self.network(["git"])
+        self.cmd("apply", "pear")
+        self.assertFalse((self.idp[True].path / "git-lime").exists())
+        self.cmd("accounts", "connect", "lime", "git", "--public")
+        self.assertEqual(json.loads(self.saved(public=True).read_bytes()), second)
+        self.assertEqual((self.idp[True].path / second["client"]).read_text().strip(), second["secret"])
+
+    def test_apply_after_a_move(self):
+        self.moved()
+        self.cmd("apply", "pear")
+        self.cmd("apply", "lime")
+        self.assertNotEqual(json.loads(self.saved().read_bytes())["client"], "git-lime")
+        self.assertEqual(json.loads(self.saved(host="pear").read_bytes())["client"], "git-lime")
+
+    def test_sign_ins_lists_both_kinds_and_needs_a_readable_fleet(self):
+        self.seed()
+        self.seed(public=True)
+        self.assertEqual(oauth.sign_ins(self.f.path), {("lime", "git", False), ("lime", "git", True)})
+        self.assertEqual(oauth.sign_ins(self.f.path + ".missing"), set())
+
+    def test_legacy_pieces_cannot_release_a_moved_client(self):
+        from kiwiserver import control, pieces
+        self.moved()
+        self.network(second=["git"])
+        self.seed(host="pear")
+        c = control.Control(self.f.path, kiwi_cmd=["true"], run_dir=os.path.join(self.tmp, "ram"))
+        with mock.patch.object(pieces, "read_sums", return_value={"plain": "a", "secret": "b", "print": "c"}):
+            c._note_runs("pear", dict(agent=pieces.WHOLE_AGENT, runs=["a", "b"]))
+        state = cli.fleet_state(self.f)
+        self.assertEqual(state["rendered"]["pear"], "c")
+        oauth.settle(self.f)
+        self.assertTrue((self.idp[False].path / "git-lime").exists())
+        self.assertEqual(state[oauth.LEFT]["lime/git"]["status"], ["pear"])
+
+    def test_restart_between_apply_and_cleanup(self):
+        self.moved()
+        cli.change_state(self.f, lambda state: oauth.applied(state, "pear", [], {}))
+        secret = self.apply_secret()
+        self.assertTrue(secret)
+        self.assertNotEqual(secret, "private-oauth")
+        self.assertEqual(json.loads(self.saved(host="pear").read_bytes())["secret"], "private-oauth")
+
+    def test_partial_settings_cannot_release_a_cleanup_copy(self):
+        self.moved()
+        cli.change_state(self.f, lambda state: oauth.applied(state, "pear", [], {}))
+        fleet = config.Fleet.load(self.f.path)
+        hosts = recovery._resolved(fleet, self.roles, self.ms)
+        del hosts["pear"]
+        with mock.patch.object(recovery, "_resolved", return_value=hosts):
+            oauth.settle(self.f)
+        self.assertIn("lime/git", cli.fleet_state(self.f).get(oauth.LEFT, {}))
+        self.assertIsNone(oauth.account(self.f, "lime", "git"))
+        with mock.patch.object(oauth, "_listed", side_effect=util.KiwiError("Accounts did not answer.")):
+            self.assertFalse(self.apply_secret())
+
+    def test_an_unknown_client_cannot_release_a_cleanup_copy(self):
+        self.network(["git"], ["git"])
+        self.seed(client="git-plum")
+        self.seed(host="pear", client="git-plum")
+        cli.change_state(self.f, lambda state: state.update({oauth.LEFT: {"lime/git": []}}))
+        oauth.settle(self.f)
+        self.assertIsNone(oauth.account(self.f, "lime", "git"))
+
+    def test_partial_settings_cannot_return_a_secret_on_connect(self):
+        self.moved()
+        cli.change_state(self.f, lambda state: oauth.applied(state, "pear", [], {}))
+        self.saved(host="pear").unlink()
+        hosts = recovery._resolved(config.Fleet.load(self.f.path), self.roles, self.ms)
+        del hosts["pear"]
+        with mock.patch.object(recovery, "_resolved", return_value=hosts):
+            self.cmd("accounts", "connect", "lime", "git")
+        self.assertNotEqual(json.loads(self.saved().read_bytes())["secret"], "private-oauth")
+
+    def test_a_group_stays_with_its_app(self):
+        data = self.network(["control"], ["control"]).raw
+        data["hosts"]["lime"]["node"]["control"] = {"play_group": "chess"}
+        self.fleet(data)
+        self.seed("control")
+        self.seed("control", host="pear", client="control-lime")
+        self.cmd("accounts", "connect", "lime", "control")
+        second = json.loads(self.saved("control").read_bytes())["client"]
+        self.assertNotEqual(second, "control-lime")
+        connect, = [call for call in self.calls if '"$S" oauth ' in call]
+        self.assertIn("oauth " + second + " ", connect)
+        self.assertIn("--pkce --group chess", connect)
+
+    def test_the_first_unused_name_must_be_confirmed(self):
+        self.moved()
+        before = self.saved().read_bytes(), self.saved(host="pear").read_bytes()
+        with mock.patch.object(remote, "run", return_value=b'{"error":"private-oauth"}') as run:
+            self.cmd("accounts", "connect", "lime", "git", rc=1)
+            self.assertEqual(run.call_count, 1)
+            self.assertIn("oauth-list", run.call_args.args[1])
+        self.assertEqual(before, (self.saved().read_bytes(), self.saved(host="pear").read_bytes()))
+        with mock.patch.object(remote, "run", side_effect=[b'["git-lime"]', before[0]]):
+            self.cmd("accounts", "connect", "lime", "git", rc=1)
+        self.assertEqual(before, (self.saved().read_bytes(), self.saved(host="pear").read_bytes()))
+
+    def test_a_manual_client_is_taken_even_without_a_departure(self):
+        data = self.network(["git"], ["vault"]).raw
+        data["hosts"]["pear"]["node"]["vault"] = {"accounts_client": "git-lime"}
+        self.fleet(data)
+        with mock.patch.object(recovery, "_resolved", return_value={}):     # (no machine's settings resolve: the name is found all the same)
+            self.cmd("accounts", "connect", "lime", "git")
+            first = json.loads(self.saved().read_bytes())["client"]
+            self.assertNotEqual(first, "git-lime")
+            self.cmd("accounts", "connect", "lime", "git")
+            self.assertEqual(json.loads(self.saved().read_bytes())["client"], first)
+        self.cmd("accounts", "connect", "lime", "git")
+        self.assertEqual(json.loads(self.saved().read_bytes())["client"], first)
+
+    def test_another_move_and_a_network_restore(self):
+        self.moved()
+        self.cmd("accounts", "connect", "lime", "git")
+        second = json.loads(self.saved().read_bytes())
+        data = self.network(second=["git"]).raw
+        data["hosts"]["plum"] = dict(data["hosts"]["pear"], network=dict(
+            data["hosts"]["pear"]["network"], address="192.168.1.33/24"))
+        self.f = self.fleet(data)
+        partmove.carry_kept(self.f, "git", self.f.hosts["lime"], self.f.hosts["plum"], [partmove.SIGN_IN])
+        partmove.left_sign_in(self.f, self.ms, "git", "lime")
+        data["hosts"]["lime"]["node"]["modules"].append("git")
+        self.f = self.fleet(data)
+        self.cmd("accounts", "connect", "lime", "git")
+        third = json.loads(self.saved().read_bytes())
+        self.assertEqual(len({"git-lime", second["client"], third["client"]}), 3)
+        restored = os.path.join(self.tmp, "restored")
+        backup.restore(backup.create(self.f, "passphrase"), "passphrase", restored)
+        self.f = config.Fleet.load(os.path.join(restored, "fleet.yaml"))
+        for machine, expected in (("lime", third), ("plum", second)):
+            self.cmd("accounts", "connect", machine, "git")
+            self.assertEqual(json.loads(self.saved(host=machine).read_bytes()), expected)
+        self.cmd("remove", "plum", "--yes")
+        self.assertFalse((self.idp[False].path / second["client"]).exists())
+        self.assertEqual((self.idp[False].path / third["client"]).read_text().strip(), third["secret"])
+
+    def test_list_recognises_an_unused_alternative(self):
+        self.moved()
+        self.cmd("accounts", "connect", "lime", "git")
+        second = json.loads(self.saved().read_bytes())["client"]
+        self.assertNotIn(second, self.cmd("accounts", "list"))
+        self.network(second=["git"])
+        out = self.cmd("accounts", "list")
+        self.assertIn("client %s." % second, out)
+        self.assertNotIn("client git-lime.", out)
+
+    def test_a_leaver_is_signed_out_of_both_apps(self):
+        from test_people import ANNA, BEN, Network, answer, person
+        self.moved()
+        self.cmd("accounts", "connect", "lime", "git")
+        fleet = config.Fleet.load(self.f.path)
+        hosts = recovery._resolved(fleet, self.roles, self.ms)
+        people.connected(fleet, hosts.values())
+        apps = people.apps(hosts.values())
+        clients = {h.name: h.module_settings[m]["accounts_client"] for h, m in apps}
+        self.assertEqual(clients, {"lime": json.loads(self.saved().read_bytes())["client"], "pear": "git-lime"})
+        net = Network(self.tmp, [h for h, _ in apps])
+        net.accounts = answer(person(ANNA, "anna", off=True), person(BEN, "ben"))
+        for machine in clients:
+            net.put(machine, "git", {ANNA: "on", BEN: "on"})
+        net.settle()
+        for machine in clients:
+            self.assertEqual(net.users(machine, "git"), {ANNA: "off", BEN: "on"})
+
+    def test_an_outage_never_puts_the_moved_secret_in_the_new_app(self):
+        self.moved()
+
+        def away(tgt, *args, **kw):
+            if tgt == "id1":
+                raise util.KiwiError("down")
+            return self.run_remote(tgt, *args, **kw)
+
+        with mock.patch.object(remote, "run", away):
+            self.assertFalse(self.apply_secret())
+        self.cmd("apply", "lime")
+        self.assertNotEqual(json.loads(self.saved().read_bytes())["client"], "git-lime")
+        self.assertEqual((self.idp[False].path / "git-lime").read_text(), "private-oauth")
+
+    def test_accounts_in_the_desktop_app_skips_cleanup_copies(self):
+        from test_app_changes import gui_part
+        from kiwiserver import fleetstate, ui
+        self.moved()
+        self.moved(public=True)
+        ns = gui_part("AccountsDialog", ns=dict(Area=object, OffboardPages=type("Pages", (), {}), CLASSIC_UI=False,
+                                              uimod=ui, peoplemod=people, fleetstate=fleetstate))
+        dialog = object.__new__(ns["AccountsDialog"])
+        dialog.win = mock.Mock(doc=self.f, part_titles=dict)
+        hosts = [dict(name=name, modules=["git"]) for name in ("lime", "pear")]
+        with mock.patch.object(ui, "accounts", side_effect=StopIteration) as draw, self.assertRaises(StopIteration):
+            dialog.build(dict(hosts=hosts, people=([], ""), invites=([],), requests=([],), jrequests=(None,), jinvites=(None,),
+                              public=dict(list=([], ""), invites=([],), requests=([],))))
+        view = draw.call_args.args[0]
+        for section in (view, view["public"]):
+            self.assertEqual([x["host"] for x in section["connectable"] if x["connected"]], ["pear"])
+
+    def test_move_home_before_the_old_machine_confirms(self):
+        self.moved()
+        partmove.carry_kept(self.f, "git", self.f.hosts["pear"], self.f.hosts["lime"], [partmove.SIGN_IN])
+        self.network(["git"])
+        with mock.patch.object(cli, "_moving_part") as moving:
+            moving.get.return_value = "git"
+            self.assertEqual(self.apply_secret(), "private-oauth")
+        self.assertEqual(self.calls, [])
+        self.assertEqual(cli.fleet_state(self.f).get(oauth.RUNNING, {}).get("lime"), {"git": "git-lime"})
+
+    def test_an_old_removal_cannot_revoke_an_arriving_client(self):
+        self.network(["git"])
+        self.cmd("accounts", "connect", "lime", "git")
+        original = self.saved().read_bytes()
+        cli.change_state(self.f, lambda state: state.update({oauth.LEFT: {"pear/git": "waiting"}}))
+        partmove.carry_kept(self.f, "git", self.f.hosts["lime"], self.f.hosts["pear"], [partmove.SIGN_IN])
+        self.network(second=["git"])
+        partmove.left_sign_in(self.f, self.ms, "git", "lime")
+        self.cmd("apply", "pear")
+        self.cmd("accounts", "connect", "pear", "git")
+        self.assertFalse(any("oauth-delete" in call for call in self.calls))
+        self.assertEqual(self.saved(host="pear").read_bytes(), original)
+
+    def test_a_legacy_arrival_is_not_the_previous_removal(self):
+        self.network(second=["git"])
+        self.seed()
+        self.saved(host="pear").write_bytes(self.saved().read_bytes())
+        cli.change_state(self.f, lambda state: state.update({oauth.LEFT: {"pear/git": "waiting"}}))
+        old = self.idp[False].path / "git-pear"
+        old.write_text("previous")
+        self.cmd("accounts", "connect", "pear", "git")
+        self.assertFalse(any("oauth-delete" in call for call in self.calls))
+        self.assertEqual(old.read_text(), "previous")
+        self.assertNotEqual(json.loads(self.saved(host="pear").read_bytes())["secret"], "previous")
+
+    def test_an_apply_keeps_a_legacy_arrival(self):
+        """A record of an earlier release has no checksum: a file with another machine's client came with a move, and runs."""
+        self.network(second=["git"])
+        self.seed()
+        self.saved(host="pear").write_bytes(self.saved().read_bytes())
+        before = self.saved(host="pear").read_bytes()
+        cli.change_state(self.f, lambda state: state.update({oauth.LEFT: {"pear/git": "waiting"}}))
+        self.assertEqual(oauth.account(self.f, "pear", "git")["client"], "git-lime")
+        self.cmd("apply", "pear")
+        self.assertEqual(self.saved(host="pear").read_bytes(), before)
+
+    def test_connect_takes_another_name_when_kanidm_keeps_the_old_one(self):
+        self.seed(host="pear")
+        self.network(second=["git"])
+        cli.change_state(self.f, lambda state: state.update({oauth.LEFT: {"pear/git": "waiting"}}))
+        with mock.patch.object(oauth, "_remove", return_value="kept"):
+            self.cmd("accounts", "connect", "pear", "git")
+        self.assertEqual(json.loads(self.saved(host="pear").read_bytes())["client"], "git-pear_2")
+
+    def test_an_unbound_removal_cannot_delete_a_different_client(self):
+        self.seed()
+        saved = dict(json.loads(self.saved().read_bytes()), origin="lime")
+        self.saved(host="pear").write_text(json.dumps(saved))
+        cli.change_state(self.f, lambda state: state.update({oauth.LEFT: {"pear/git": "waiting", "lime/git": []}}))
+        oauth.settle(self.f)
+        self.assertTrue((self.idp[False].path / "git-lime").exists())
+        self.assertTrue(self.saved(host="pear").exists())
+
+    def test_a_reconnect_on_both_machines_waits_for_the_destination(self):
+        self.moved()
+        self.cmd("accounts", "connect", "pear", "git")
+        self.cmd("accounts", "connect", "lime", "git")
+        self.assertNotEqual(json.loads(self.saved().read_bytes())["secret"], "private-oauth")
+
+    def test_moving_a_different_app_does_not_confirm_git(self):
+        self.moved()
+        self.network(second=["git"])
+        self.cmd("accounts", "connect", "pear", "git")
+        self.seed("cloud", "pear")
+        partmove.left_sign_in(self.f, self.ms, "cloud", "pear")
+        self.assertTrue((self.idp[False].path / "git-lime").exists())
+        self.cmd("apply", "pear")
+        self.assertFalse((self.idp[False].path / "git-lime").exists())
+
+    def test_a_third_copy_waits_for_the_same_apply(self):
+        self.moved()
+        self.network(second=["git"])
+        self.cmd("accounts", "connect", "pear", "git")
+        previous = dict(json.loads(self.saved().read_bytes()), origin="lime")
+        self.saved(host="id1").write_text(json.dumps(previous))
+        self.cmd("apply", "id1")
+        self.assertTrue((self.idp[False].path / "git-lime").exists())
+        self.cmd("apply", "pear")
+        self.assertFalse((self.idp[False].path / "git-lime").exists())
+
+    def test_a_moved_legacy_file_cannot_claim_an_occupied_name(self):
+        self.moved()
+        old = self.idp[False].path / "git-pear"
+        old.write_text("someone-else")
+        self.cmd("accounts", "connect", "pear", "git")
+        self.assertNotEqual(json.loads(self.saved(host="pear").read_bytes())["secret"], "someone-else")
+
+    def test_return_when_the_destination_sorts_first(self):
+        self.network(second=["git"])
+        self.cmd("accounts", "connect", "pear", "git")
+        partmove.carry_kept(self.f, "git", self.f.hosts["pear"], self.f.hosts["lime"], [partmove.SIGN_IN])
+        self.network(["git"])
+        partmove.left_sign_in(self.f, self.ms, "git", "pear")
+        self.network(second=["git"])
+        self.cmd("apply", "lime")
+        self.cmd("apply", "pear")
+        saved = json.loads(self.saved(host="pear").read_bytes())
+        self.assertEqual((self.idp[False].path / saved["client"]).read_text().strip(), saved["secret"])
+
+    def test_a_legacy_move_can_be_removed_and_added_again(self):
+        self.moved()
+        self.network()
+        self.cmd("apply", "pear")
+        client = self.idp[False].path / "git-lime"
+        self.assertFalse(client.exists())
+        self.network(second=["git"])
+        self.cmd("apply", "pear")
+        saved = json.loads(self.saved(host="pear").read_bytes())
+        self.assertNotEqual(saved["secret"], "private-oauth")
+        self.assertEqual((client.parent / saved["client"]).read_text().strip(), saved["secret"])
+
+    def test_matching_copies_from_an_older_move(self):
+        self.seed(host="pear")
+        self.saved().write_bytes(self.saved(host="pear").read_bytes())
+        cli.change_state(self.f, lambda state: state.update({oauth.LEFT: {"pear/git": ["lime"]}}))
+        self.cmd("apply", "lime")
+        self.assertFalse((self.idp[False].path / "git-pear").exists())
+        self.network(["git"])
+        self.cmd("apply", "lime")
+        saved = json.loads(self.saved().read_bytes())
+        self.assertNotEqual(saved["secret"], "private-oauth")
+        self.assertEqual((self.idp[False].path / saved["client"]).read_text().strip(), saved["secret"])
+
+    def test_unsaved_origin_keeps_the_cleanup_copy_hidden(self):
+        self.seed()
+        copy = self.saved(host="pear")
+        original = self.saved().read_bytes() + b"\r\n"
+        copy.write_bytes(original)
+        ended = oauth.left(self.f, self.ms, "pear")
+        cli.change_state(self.f, lambda state: oauth.departed(state, ended))
+        with mock.patch.object(store.Store, "sync", side_effect=OSError), self.assertRaises(OSError):
+            oauth.connected(self.f, "lime", "git", False, dict(client="git-lime_2"))
+        self.assertIsNone(oauth.account(self.f, "pear", "git"))
+        self.assertEqual(copy.read_bytes(), original)
+
+    def test_adding_origin_does_not_confirm_a_missing_machine(self):
+        self.network(["git"])
+        self.seed()
+        self.saved(host="pear").write_bytes(self.saved().read_bytes())
+        partmove.left_sign_in(self.f, self.ms, "git", "pear", gone=True)
+        self.cmd("accounts", "connect", "lime", "git")
+        self.cmd("apply", "id1")
+        self.assertTrue((self.idp[False].path / "git-lime").exists())
+        self.cmd("apply", "pear")
+        self.assertFalse((self.idp[False].path / "git-lime").exists())
+
+    def test_a_full_length_name_and_an_occupied_alternative(self):
+        name = "a" * 28
+        data = self.network(["git"], ["git"]).raw
+        data["hosts"][name] = data["hosts"].pop("lime")
+        self.f = self.fleet(data)
+        first = "git-" + name
+        self.seed(host=name)
+        self.seed(host="pear", client=first)
+        occupied = oauth.client_name("git", name, 2)
+        self.assertNotEqual(occupied, oauth.client_name("git", "a" * 27 + "b", 2))
+        (self.idp[False].path / occupied).write_text("another")
+        self.cmd("accounts", "connect", name, "git")
+        saved = json.loads(self.saved(host=name).read_bytes())
+        self.assertNotIn(saved["client"], [first, occupied])
+        self.assertRegex(saved["client"], "^[a-z][a-z0-9_-]{1,31}$")
+        self.assertNotIn(saved["secret"], ["private-oauth", "another"])
+        self.cmd("accounts", "connect", name, "git")
+        self.assertEqual(json.loads(self.saved(host=name).read_bytes()), saved)
+        self.assertIn(occupied, self.cmd("accounts", "list"))
+
     def test_only_after_a_successful_apply(self):
         self.seed()
         self.seed(public=True)
@@ -192,7 +695,7 @@ class TestClients(Clients, tk.Base):
         down.touch()
         self.cmd("apply", "lime")
         self.assertEqual(len(self.calls), 1)
-        self.assertEqual(set(cli.fleet_state(self.f)["oauth_left"].values()), {"waiting"})
+        self.assertEqual({r["status"] for r in cli.fleet_state(self.f)["oauth_left"].values()}, {"waiting"})
         down.unlink()
         self.cmd("apply", "id1")
         self.assertEqual([p.name for p in Path(self.saved()).parent.glob("lime-*.json")], [])
@@ -243,7 +746,7 @@ class TestClients(Clients, tk.Base):
                 c._note_runs("lime", current)
             self.assertFalse(cli.fleet_state(self.f).get("oauth_left"))
             c._note_runs("lime", current)
-        self.assertEqual(cli.fleet_state(self.f)["oauth_left"], {"lime/git": "new"})
+        self.assertEqual(cli.fleet_state(self.f)["oauth_left"], {"lime/git": dict(file=util.sha256_file(self.saved()), status="new")})
 
     def test_a_move_that_is_undone_leaves_no_sign_in_behind(self):
         from kiwiserver import partmove
@@ -372,8 +875,12 @@ class TestClients(Clients, tk.Base):
             self.assertTrue(self.saved().exists())
             failed = False
             args.fn(args)
-        self.assertFalse(self.saved().exists())
+        # Lime could still be running its copy. Only its own Apply confirms that it stopped.
+        self.assertTrue((self.idp[False].path / "git-lime").exists())
+        self.assertIsNone(oauth.account(self.f, "lime", "git"))
         self.assertTrue(self.saved(host="pear").exists())
+        self.cmd("apply", "lime")
+        self.assertFalse((self.idp[False].path / "git-lime").exists())
 
     def test_a_replacement_with_the_same_name(self):
         self.seed()
@@ -385,6 +892,10 @@ class TestClients(Clients, tk.Base):
         self.assertTrue(self.saved().exists())
         self.cmd("apply", "id1")
         self.assertEqual(len(self.calls), 1)
+        self.network(["git"])
+        self.cmd("accounts", "connect", "lime", "git")
+        self.assertNotEqual(json.loads(self.saved().read_bytes())["client"], client.name)
+        self.assertEqual(client.read_text(), "someone-else")
 
     def test_wrong_issuer_in_the_file(self):
         self.seed()
@@ -654,6 +1165,40 @@ class TestEncrypted(Clients, tk.StoreBase):
     def reopen(self):
         for op in ("lock", "unlock"):
             self.assertEqual(self.run_cli("secrets", op, self.f.path)[0], 0, op)
+
+    def test_failed_delete_keeps_the_cleanup_copy_after_restart(self):
+        self.enterContext(mock.patch.object(store, "screen_watcher", return_value=False))
+        self.enterContext(mock.patch.dict(os.environ, XDG_CONFIG_HOME=os.path.join(self.tmp, "config"), HOME=self.tmp))
+        self.seed()
+        self.saved(host="pear").write_bytes(self.saved().read_bytes())
+        self.init()
+        for name in ("lime", "pear"):
+            ended = oauth.left(self.f, self.ms, name)
+            cli.change_state(self.f, lambda state: oauth.departed(state, ended))
+        (self.idp[False].path / "down").touch()
+        vault = store.Store.for_fleet(self.f.path)
+        sync = mock.Mock(wraps=vault.sync)
+        oauth.settle(self.f, sync=sync)
+        self.assertIn("oauth-delete", self.calls[0])
+        vault._discard(vault.runtime())
+        self.reopen()
+        self.assertIsNone(oauth.account(self.f, "pear", "git"))
+        self.assertEqual(json.loads(self.saved(host="pear").read_bytes())["origin"], "lime")
+        sync.assert_called_once()
+
+    def test_a_second_client_survives_reopening_the_store(self):
+        self.enterContext(mock.patch.object(store, "screen_watcher", return_value=False))
+        self.enterContext(mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": os.path.join(self.tmp, "config"), "HOME": self.tmp}))
+        self.moved()
+        self.init()
+        self.cmd("accounts", "connect", "lime", "git")
+        saved = self.saved().read_bytes()
+        self.assertNotEqual(json.loads(saved)["client"], "git-lime")
+        self.reopen()
+        self.cmd("accounts", "connect", "lime", "git")
+        self.assertEqual(self.saved().read_bytes(), saved)
+        self.assertEqual(self.apply_secret(), json.loads(saved)["secret"])
+        self.assertEqual(json.loads(self.saved(host="pear").read_bytes())["secret"], "private-oauth")
 
     def test_the_first_render_after_reopening_the_store(self):
         self.enterContext(mock.patch.object(store, "screen_watcher", return_value=False))

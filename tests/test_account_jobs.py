@@ -22,6 +22,17 @@ class TestAccounts(NodeApi):
         self.c.accounts_read = lambda what, *a: [{"name": ["dora"]}] if what == "list" else []
         self.c.has_public_accounts = lambda: True
 
+    def test_accounts_offers_sign_in_for_cleanup_copies(self):
+        from kiwiserver import cli, config, fleetstate, oauth
+        fleet = config.Fleet.load(self.c.fleet_path)
+        name = next(h["name"] for h in self.c.fleet_info()["hosts"] if "cloud" in h["modules"])
+        for public in (False, True):
+            util.write_text(cli.accounts_file(fleet, name, "cloud", public), json.dumps({"client": "cloud-old"}), 0o600)
+        actions = {"sso:cloud:" + name, "sso-public:cloud:" + name}
+        self.assertFalse(actions.intersection(self.call("GET", "/accounts?format=json")[1]["acts"]))
+        fleetstate.change(fleet.dir, lambda state: state.update({oauth.LEFT: {name + "/cloud": [], name + "/cloud/public": ["pear"]}}))
+        self.assertTrue(actions.issubset(self.call("GET", "/accounts?format=json")[1]["acts"]))
+
     def test_from_the_account_to_one_download(self):
         place = self.call("GET", "/accounts?format=json")[1]
         rows = next(g["rows"] for g in place["place"]["parts"] if g.get("title") == "Accounts")

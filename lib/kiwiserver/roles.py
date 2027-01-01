@@ -37,7 +37,7 @@ from kiwimodules.resolver import (_mesh_address_from_wireguard, service_user,  #
                                   stack_spec)
 
 from . import targets as systems
-from . import baseline as baselinemod, privacy, riseup, util
+from . import baseline as baselinemod, datadisk, privacy, riseup, util
 from .util import KiwiError
 
 # where a role script that lies in a machine's pieces finds kiwi-stack and its library (render_script, folder)
@@ -182,7 +182,7 @@ DATA_OPENER_SH = r"""#!/bin/sh
 # whose folders are on it wait for it, and start when it is mounted: kiwi-stack looks for the disks /etc/fstab names.
 table=${KIWI_DATA_TABLE:-/etc/kiwi-server/disks/table}; keys=${KIWI_DATA_KEYS:-/etc/kiwi-server/disks}
 run=${KIWI_DATA_RUN:-/run/kiwi-server}
-look() {
+""" + datadisk.PLAIN_THERE + r"""look() {
     left=0; out=
     while read -r name uuid at way; do
         [ -n "$name" ] || continue
@@ -204,7 +204,7 @@ look() {
             # beside that one the disk was mounted twice, one over the other (a VM, 25 Dec 2026)
             timeout 40 systemctl start "$(systemd-escape --path --suffix=mount "$at" 2>/dev/null)" >/dev/null 2>&1
             if ! findmnt -rn "$at" >/dev/null 2>&1 && ! mount "$at" >/dev/null 2>&1 && ! findmnt -rn "$at" >/dev/null 2>&1; then
-                if [ "$uuid" = - ]; then state=missing; else state=unmounted; fi
+                if [ "$uuid" = - ] && ! plain_there "$at"; then state=missing; else state=unmounted; fi
             fi
         fi
         out="$out$at $state $way
@@ -261,7 +261,26 @@ PLACE_LINES = [
     "    }"]
 
 
-def mount_lines(mounts, ways=None):
+# details: DEVICE PLACE UUID BYTES APPS SERVICES MODEL. Follow a partition to its whole disk.
+DISK_DETAILS = r"""    ks_disk_details() {
+        local size model found previous
+        found=$(lsblk -s -l -n -b -o TYPE,SIZE,MODEL "$real" 2>/dev/null |
+            LC_ALL=C awk '$1 == "disk" && $2 ~ /^[0-9]+$/ && !seen++ {
+                n=$2; $1=$2=""; sub(/^ +/, ""); gsub(/[^[:print:]]|[|]/, ""); print n, substr($0,1,80)
+            }') || found=
+        read -r size model <<< "$found"
+        if [[ -z $model && -s $disks/details ]]; then
+            previous=$(awk -v d="$dev" -v p="$at" -v u="${now:--}" '$1==d && $2==p && $3==u {
+                n=$4; $1=$2=$3=$4=$5=$6=""; print n, $0
+            }' "$disks/details") || previous=
+            read -r previous model <<< "$previous"
+            size=${size:-$previous}
+        fi
+        printf '%s %s %s %s %s %s\n' "$dev" "$at" "${now:--}" "${size:-0}" "$apps" "$model" >> "$disks/details.kiwi-new"
+    }"""
+
+
+def mount_lines(mounts, ways=None, bundle=None, stack=""):
     """The role script's part for the data disks (fleet.yaml `mounts`): each in /etc/fstab
     (and, with a key file, /etc/crypttab) between two marks, so a disk taken out of the fleet file
     leaves the files again, and mounted before the role's own steps. A new, empty disk is put
@@ -282,13 +301,14 @@ def mount_lines(mounts, ways=None):
 
     Nothing here erases: a disk with data is erased by Use for data… alone, once, at the moment a person typed its
     name (datadisk.erase)."""
-    from . import datadisk, luks
+    from . import luks
     ways = ways or {}
     if not mounts:
         return no_mount_lines()
     out = ["# ---- data disks (fleet.yaml mounts) --------------------------------------",
            "ks_data_mounts() {",
-           "    local f dev at fmt enc way real state fs name kf mk made half src uuid opts piece port now was disks etc=${KS_ETC:-/etc} sbin=${KS_SBIN:-/usr/local/sbin}",
+           "    " + _bash_var("KS_DISK_APPS", datadisk.waiters(mounts, bundle, stack) if bundle else {}),
+           "    local apps f dev at fmt enc way real state fs name kf mk made half src uuid opts piece port now was disks etc=${KS_ETC:-/etc} sbin=${KS_SBIN:-/usr/local/sbin}",
            "    disks=$etc/kiwi-server/disks",
            "    ks_mkfs() {     # FORMAT DEVICE [again]: the tool comes along where a small system has none (Debian: xfsprogs)",
            "        local o=(-q)",
@@ -337,7 +357,7 @@ def mount_lines(mounts, ways=None):
            "        # such a name back unasked, and a disk that was taken out counted as an empty one (seen on a VM, 22 Dec 2026)",
            "        if [[ $1 == /dev/* ]]; then [[ -b $1 ]] && echo \"$1\"; else findfs \"$1\" 2>/dev/null; fi; true",
            "    }",
-           ] + PLACE_LINES + [
+           ] + PLACE_LINES + DISK_DETAILS.splitlines() + [
            "    [[ -f $etc/fstab ]] || install -m 0644 /dev/null $etc/fstab      # CoreOS comes without one",
            "    [[ -f $etc/crypttab ]] || install -m 0600 /dev/null $etc/crypttab",
            "    # The way back after pieces that did not apply (KS_WAY_BACK, machineagent.engine): this role can be older than a data",
@@ -357,12 +377,14 @@ def mount_lines(mounts, ways=None):
            "    chmod 0644 $etc/fstab.kiwi-new; chmod 0600 $etc/crypttab.kiwi-new",
            "    echo '# kiwi-server mounts: begin (from the fleet file: change them there)' | tee -a $etc/fstab.kiwi-new >> $etc/crypttab.kiwi-new",
            "    install -d -m 0700 $etc/kiwi-server/disks",
+           "    : > $disks/details.kiwi-new",
            "    : > $etc/kiwi-server/disks/table.kiwi-new",
            "    : > $etc/kiwi-server/disks/ports.kiwi-new",
            "    : > $etc/kiwi-server/disks/devices.kiwi-new",
            "    " + luks.DISK_ID,
            "    if [[ ${KS_WAY_BACK:-0} == 1 && -s $etc/kiwi-server/disks/table ]]; then",
            "        ks_say 'its data disks stay as they are: this goes back to what ran before'",
+           "        [[ ! -e $disks/details ]] || cat $disks/details >> $disks/details.kiwi-new",
            "        cat $etc/kiwi-server/disks/table >> $etc/kiwi-server/disks/table.kiwi-new",
            "        cat $etc/kiwi-server/disks/ports >> $etc/kiwi-server/disks/ports.kiwi-new 2>/dev/null || true",
            "        [[ ! -e $etc/kiwi-server/disks/devices ]] || cat $etc/kiwi-server/disks/devices >> $etc/kiwi-server/disks/devices.kiwi-new",
@@ -373,6 +395,7 @@ def mount_lines(mounts, ways=None):
            "    while read -r dev at fmt enc way; do",
            "        [[ -n $dev ]] && ! ks_stays \"$at\" || continue",
            "        [[ $fmt == - ]] && fmt=",
+           "        apps=${KS_DISK_APPS[$at]:-- -}",
            "        piece=${KS_BUNDLE_DIR:-/nonexistent}/kiwi/disks/kiwi-data$(tr / - <<< \"$at\").key      # (its key, with its pieces)",
            "        at=$(realpath -m \"$at\")          # /mnt is /var/mnt on CoreOS: the path as the system has it",
            "        real=$(ks_disk_there \"$dev\")",
@@ -464,6 +487,16 @@ def mount_lines(mounts, ways=None):
            "                half=again",
            "            fi",
            "            [[ -n $half || $state == '0 -' ]] || ks_die \"the data disk $dev is not empty and has no filesystem kiwi-server knows: nothing was done to it. Take it out of Data disks, then Use for data shows what is on it\"",
+           "            # A device name can be reused. Only a change of device in the settings asks for a new disk here.",
+           "            if [[ -z $half ]] && ks_row \"$name\" 1 $disks/table; then",
+           "                was=$(awk -v p=\"$at\" '$2==p {print $1; exit}' $disks/details 2>/dev/null || true)",
+           "                # Before details, ports named a device too, and fstab named a plain disk.",
+           "                [[ -n $was ]] || was=$(awk -v n=\"$name\" '$1==n {print $2; exit}' $disks/ports 2>/dev/null || true)",
+           "                if [[ -z $was ]] && grep -qsxF \"$name - $at plain\" $disks/table; then",
+           "                    was=$(awk -v p=\"$at\" '/^# kiwi-server mounts: begin/,/^# kiwi-server mounts: end/ {if ($2==p) {print $1; exit}}' $etc/fstab)",
+           "                fi",
+           "                [[ -n $was && $dev != \"$was\" ]] || ks_die 'Kiwi did not format this disk because a data disk used its name. Take the old disk out of Data disks, apply, then choose Use for data.'",
+           "            fi",
            "            ks_free",
            "            if [[ $enc == 1 ]]; then",
            "                [[ -z $half || $way != tang ]] || now=$(awk '$1 == \"luks\" {print $2; exit}' \"$mk\")      # (the key of what was cut off opens nothing)",
@@ -526,6 +559,7 @@ def mount_lines(mounts, ways=None):
            "            [[ -z $port || -z $now ]] || src=UUID=$now      # (at boot too: never what is in that port then)",
            "        fi",
            "        now=$(blkid -c /dev/null -o value -s UUID \"$real\" 2>/dev/null || true)",
+           "        ks_disk_details",
            "        [[ -z $port ]] || echo \"$name $dev ${now:--}\" >> $etc/kiwi-server/disks/ports.kiwi-new",
            "        rm -f \"$kf.net\"",
            "        echo \"$src $at auto $opts 0 2\" >> $etc/fstab.kiwi-new",
@@ -543,12 +577,13 @@ def mount_lines(mounts, ways=None):
     out += mount_rows(mounts, ways)
     out += ["KS_MOUNTS",
             "    echo '# kiwi-server mounts: end' | tee -a $etc/fstab.kiwi-new >> $etc/crypttab.kiwi-new",
-            "    sync $etc/fstab.kiwi-new $etc/crypttab.kiwi-new $etc/kiwi-server/disks/table.kiwi-new $etc/kiwi-server/disks/ports.kiwi-new $etc/kiwi-server/disks/devices.kiwi-new 2>/dev/null",
+            "    sync $etc/fstab.kiwi-new $etc/crypttab.kiwi-new $disks/details.kiwi-new $etc/kiwi-server/disks/table.kiwi-new $etc/kiwi-server/disks/ports.kiwi-new $etc/kiwi-server/disks/devices.kiwi-new 2>/dev/null",
             "    while read -r _ _ at _; do      # a disk that is no data disk any more: its place is an ordinary folder again",
             "        [[ -z $at ]] || ks_row \"$at\" 3 $etc/kiwi-server/disks/table.kiwi-new || ks_place -i \"$at\"",
             "    done < <(cat $etc/kiwi-server/disks/table 2>/dev/null || true)",
             "    mv -f $etc/crypttab.kiwi-new $etc/crypttab && mv -f $etc/fstab.kiwi-new $etc/fstab \\",
             "        && mv -f $etc/kiwi-server/disks/ports.kiwi-new $etc/kiwi-server/disks/ports \\",
+            "        && mv -f $disks/details.kiwi-new $disks/details \\",
             "        && mv -f $etc/kiwi-server/disks/table.kiwi-new $etc/kiwi-server/disks/table \\",
             "        && mv -f $etc/kiwi-server/disks/devices.kiwi-new $etc/kiwi-server/disks/devices || ks_die 'the lines of its data disks were not written: apply again'",
             "    for f in ports devices; do [[ -s $etc/kiwi-server/disks/$f ]] || rm -f $etc/kiwi-server/disks/$f; done",
@@ -585,7 +620,7 @@ def no_mount_lines():
             "        [[ ! -s $etc/kiwi-server/disks/table ]] || ks_say 'its data disks stay as they are: this goes back to what ran before'",
             "        return 0",
             "    fi",
-            "    rm -f $etc/kiwi-server/disks/*.making",
+            "    rm -f $etc/kiwi-server/disks/*.making $etc/kiwi-server/disks/details",
             "    for f in crypttab fstab; do",
             "        grep -q '^# kiwi-server mounts: begin' $etc/$f 2>/dev/null || continue",
             "        cp -p $etc/$f $etc/$f.kiwi-new",
@@ -1277,7 +1312,7 @@ def render_script(host, role, version, lib_text=None, bundle=None, ca_cert=None,
     if mounts:
         # how each data disk's key is kept (never the key: it comes before the role, or with the machine's pieces)
         ways = {at: unlock.data_way(host) for _d, at, _f, e in mounts if e}
-        lines += mount_lines(mounts, ways)
+        lines += mount_lines(mounts, ways, bundle, host.role_settings.get("docker_dir") or "/home/user/docker")
         data += ["disk " + row for row in mount_rows(mounts, ways)]
     else:
         lines += mount_lines([])        # the last one that left the fleet file leaves the machine's files too

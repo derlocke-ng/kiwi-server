@@ -316,6 +316,8 @@ def unknown_keys(block, roles, where):
     known = set(DEFAULTS) | set(roles or ())
     if where == "defaults":
         known.update(("network_label", "outside_name"))
+    else:
+        known.add("auto_data_disk")
     errs = []
     for k in block:
         if k in known:
@@ -538,6 +540,10 @@ class Host:
         self.key_warnings = _unknown_in(overrides, "hosts.%s" % name, _WARN_BLOCKS, 0)
         self.warnings = []
 
+    @property
+    def data_disk_pending(self):
+        return self.overrides.get("auto_data_disk") is True and not self.standby_of and not systems.get(self.target).IN_RAM
+
     def _disk_encrypted(self):
         """Its disk is encrypted, by the fleet file. CoreOS and uCore with `encryption: false`: by the LUKS password on record too,
         turned off in the settings it still opens the disk that is in the machine (as unlock._way)."""
@@ -706,6 +712,8 @@ class Host:
         errs += privacymod.problems(self.overrides, machine=True) + pagelock.problems(self.overrides, machine=True)
         if not isinstance(n.get("wol", False), bool):
             errs.append("network.wol must be true or false")
+        if not isinstance(self.overrides.get("auto_data_disk", False), bool):
+            errs.append("auto_data_disk must be true or false.")
         if not isinstance(c.get("firewall", True), bool):
             errs.append("firewall must be true or false (got %r)" % (c.get("firewall"),))
         from . import baseline as baselinemod
@@ -1061,7 +1069,7 @@ class Fleet:
             self.warnings += [] if errs else accessmod.lan_problems(lan, mesh, ranges=self.ranges_in_use())
 
     # what a standby does not take from its master: it is a machine of its own there
-    STANDBY_OWN = ("standby", "vps", "disk", "mac", "network", "install", "unlock")
+    STANDBY_OWN = ("standby", "vps", "disk", "mac", "network", "install", "unlock", "auto_data_disk")
 
     def _add_standby(self, primary, name, over):
         """A machine that renders as `primary` (same name on the mesh, stack, secrets and WireGuard

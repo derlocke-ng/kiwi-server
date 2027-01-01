@@ -564,7 +564,7 @@ class HandOver(unittest.TestCase):
         self.apps.git.update({"u%d" % i: {"id": "", "off": False} for i in range(120)})
         with mock.patch.object(handover, "MOST", 100):
             row = self.look(ids=())["git"]
-            self.assertEqual((len(row["people"]), row["more"]), (100, 23))
+            self.assertEqual((len(row["people"]), row["more"]), (100, 22))  # The shared admin is not a recipient.
             got = handover.users(self.m, "git", {}, run=self.kw["run"], reach=self.kw["reach"])
             self.assertEqual((len(got["users"]), got["more"]), (100, 20))
         for script in (handover.CLOUD_PHP, handover.PAPERLESS_PY):      # (no app cuts its own list short)
@@ -646,6 +646,27 @@ class JoinTest(HandOver):
         self.join("paperless")
         self.assertEqual((self.apps.docs_of("carla2"), self.apps.papers["carla"]["on"]), (40, False))
 
+    def test_join_refuses_a_recipient_who_cannot_log_in(self):
+        self.apps.connected = True
+        self.apps.cloud["anna"].update(id=ANNA, on=False)
+        self.apps.papers["anna"].update(id=ANNA, on=False)
+        for app in ("cloud", "paperless"):
+            with self.subTest(app=app):
+                with self.assertRaisesRegex(KiwiError, "cannot log in to " + handover.APPS[app]):
+                    self.join(app, to="anna")
+                self.assertTrue(self.apps.on(app))
+                self.assertEqual(self.apps.did, [])
+
+    def test_paperless_cannot_link_a_disabled_user(self):
+        self.apps.connected = True
+        self.apps.papers["carla"]["on"] = False
+        for pid in ("", CARLA):
+            with self.subTest(linked=bool(pid)):
+                self.apps.papers["carla"]["id"] = pid
+                with self.assertRaisesRegex(KiwiError, "cannot log in to Paperless"):
+                    self.join("paperless")
+                self.assertEqual(self.apps.papers["carla"]["id"], pid)
+
     def test_what_is_refused(self):
         self.apps.connected = True
         for app, old, why in (("git", "carla", "asks to link carla"), ("paperless", "boss", "stays for emergencies"), ("paperless", "dora", "no user dora")):
@@ -703,6 +724,46 @@ class CommandTest(unittest.TestCase):
         self.kiwi("handover", "carla", "git@fig", "ben", "--dry-run")
         self.assertIn(("carla", "wiki"), self.apps.repos.values())
 
+    def test_forgejo_join_after_first_login(self):
+        self.apps = Apps(own=True)
+        self.network("accounts", "git")
+        self.kiwi("join", "git@fig", "carla=carla", rc=1)
+        self.assertIn("asks to link carla", self.err)
+        self.assertEqual(self.apps.did, [])
+        self.apps.git["carla2"] = {"id": CARLA, "off": False}
+        self.apps.repos[4] = ("carla2", "wiki")
+        got = self.kiwi("users", "git@fig")
+        self.assertEqual([u["user"] for u in got["users"] if u["how"] == "join"], ["carla"])
+        self.assertIn("join:carla", str(ui.sign_on_place(dict(got, app="git", host="fig"))))
+        for _ in range(2):
+            joined = self.kiwi("join", "git@fig", "carla=carla")
+            self.assertEqual(joined["users"], [{"user": "carla", "account": "carla", "done": True}])
+            self.assertEqual(self.apps.repos, {1: ("carla2", "wiki-carla"), 2: ("carla2", "tools"), 3: ("ben", "tools"), 4: ("carla2", "wiki")})
+            self.assertEqual(self.apps.orgs, {"office": ["carla", "carla2"], "club": ["anna", "carla"]})
+            self.assertEqual((self.apps.on("git"), self.apps.tokens["carla"]), (False, []))
+        self.assertEqual(people.joins(fleetstate.read(self.dir).get("people") or {}), [])
+
+    def test_forgejo_join_requires_a_working_recipient(self):
+        self.network("accounts", "git")
+        for off in (False, True):
+            with self.subTest(disabled_in="Forgejo" if off else "Accounts"):
+                self.apps = Apps(own=True)
+                self.away = [] if off else ["carla"]
+                self.apps.git["carla2"] = {"id": CARLA, "off": off}
+                self.kiwi("join", "git@fig", "carla=carla", rc=1)
+                self.assertEqual((self.apps.did, self.apps.tokens["carla"]), ([], [7]))
+
+    def test_service_admin_is_only_an_explicit_recipient(self):
+        self.apps = Apps(own=True)
+        self.network("paperless", "git", "cloud")
+        self.apps.papers["boss"] = {"id": "", "on": True}
+        self.apps.cloud["admin"] = dict(self.apps.cloud["anna"], name="admin")
+        for app in self.kiwi("handover", "carla")["apps"]:
+            with self.subTest(app=app["key"]):
+                self.assertEqual(app["people"], [["anna", "anna"], ["ben", "ben"]])
+        got = self.kiwi("handover", "carla", "paperless@fig", "boss")
+        self.assertEqual((got["came"], self.apps.docs_of("boss")), ("38 documents", 38))
+
     def test_the_choice_goes_to_the_control_node_that_is_in_charge(self):
         self.apps = Apps(own=True)
         self.network("accounts", "cloud", "git", "paperless")
@@ -741,6 +802,44 @@ class CommandTest(unittest.TestCase):
         for to, why in (("dora", "no account called dora"), ("anna", "the account anna is disabled")):
             self.kiwi("handover", "carla", "git@fig", to, rc=1)
             self.assertIn(why, self.err)
+
+    def test_enable_after_handover_before_the_first_background_read(self):
+        from test_people import answer, person as entry
+        self.apps, self.away = Apps(), ["carla"]
+        self.network("accounts", "cloud", "paperless")
+        os.makedirs(os.path.join(self.dir, "secrets", "accounts"))
+        for app in ("cloud", "paperless"):
+            with open(os.path.join(self.dir, "secrets", "accounts", "fig-%s.json" % app), "w") as f:
+                json.dump({}, f)
+            self.kiwi("handover", "carla", app + "@fig", "ben")
+            self.assertFalse(self.apps.on(app))
+
+        def run(tgt, script, data=None, **kw):
+            if script.endswith('" enable carla'):
+                return b'{"active":true}'
+            if script.endswith('" people'):
+                return answer(entry(CARLA, "carla"), entry(BEN, "ben")).encode()
+            self.assertEqual(data, ("begin %s\n" % CARLA).encode())
+            app = script.split()[-1]
+            {"cloud": self.apps.cloud[CARLA], "paperless": self.apps.papers["carla"]}[app]["on"] = True
+            return b"KIWI-APP %s\nKIWI-RC 0\n" % app.encode()
+
+        hand, self.run_ = self.run_, run
+        self.kiwi("enable", "carla", "--later")
+        self.assertFalse(self.apps.on("cloud"))
+        self.kiwi("access", "--later")
+        self.assertTrue(self.apps.on("cloud") and self.apps.on("paperless"))
+        self.assertEqual(self.apps.has("ben")[:2], (212, 1))
+        self.assertEqual(self.apps.docs_of("ben"), 38)
+        self.assertEqual(self.apps.did, ["off cloud", "give cloud", "off paperless", "give paperless"])
+        # A second departure happens while the previous Enable is still cached.
+        self.run_ = hand
+        self.kiwi("handover", "carla", "cloud@fig", "-")
+        self.assertFalse(self.apps.on("cloud"))
+        self.run_ = run
+        self.kiwi("enable", "carla", "--later")
+        self.kiwi("access", "--later")
+        self.assertTrue(self.apps.on("cloud"))
 
     def test_an_option_it_does_not_know_is_refused(self):
         self.apps = Apps()
@@ -890,12 +989,14 @@ class Table:
         self.rows, self.objects = [types.SimpleNamespace(**r) for r in rows], self
         if any("name" in r for r in rows):
             self.name = "a field"
+            self._meta = types.SimpleNamespace(get_field=lambda field: types.SimpleNamespace(max_length=16))
         for i, x in enumerate(self.rows, 1):
             x.id = x.pk = getattr(x, "id", i)
 
     def some(self, rows):
         out = Table()
         out.rows = rows
+        out.table = getattr(self, "table", self)
         return out
 
     @staticmethod
@@ -909,7 +1010,9 @@ class Table:
         return self.some([x for x in self.rows if all(self.fits(x, k, v) for k, v in kw.items())])
 
     def values_list(self, *names, flat=False):
-        return [getattr(x, names[0]) if flat else tuple(self.of(x, n) for n in names) for x in self.rows]
+        if flat:
+            return (getattr(x, names[0]) for x in self.rows)
+        return [tuple(self.of(x, n) for n in names) for x in self.rows]
 
     @staticmethod
     def of(x, name):
@@ -921,9 +1024,15 @@ class Table:
         for x in self.rows:
             vars(x).update(kw)
 
+    def select_for_update(self):
+        return self
+
     def delete(self):
         for x in self.rows:
-            x.user = None
+            if hasattr(x, "user"):
+                x.user = None
+            else:
+                self.table.rows.remove(x)
 
     def get(self, **kw):
         return self.filter(**kw).rows[0]
@@ -948,19 +1057,32 @@ class PaperlessTest(unittest.TestCase):
         own = lambda **kw: dict({"owner": self.carla}, **kw)            # noqa: E731
         users = Table()
         users.rows = [self.carla, self.anna]
-        link = lambda **kw: own(**dict({"expiration": None}, **kw))     # noqa: E731
+        link = lambda **kw: own(**dict({"expiration": None, "document_id": 1}, **kw))     # noqa: E731
         self.t = {"Document": Table(own(), own(), dict(owner=self.anna), own()), "Tag": Table(own(name="bill"), own(name="car"), dict(owner=self.anna, name="bill")),
                   "ShareLink": Table(link(), link(expiration=self.FAR), link(expiration=self.FAR.replace(year=2020)), link(owner=self.anna)),
                   "ShareLinkBundle": Table(link(status="ready", last_error=None), link(status="failed", last_error={"disk": "full"})),
                   "Correspondent": Table(), "DocumentType": Table(), "StoragePath": Table()}
+        self.tags = Table(*[dict(document_id=d, tag_id=t) for d, t in [(1, 1), (1, 2), (2, 1), (2, 3), (3, 1)]])
+        self.t["Document"].tags = types.SimpleNamespace(through=self.tags)
+        self.bundles = Table(*[dict(sharelinkbundle_id=b, document_id=d) for b in (1, 2) for d in (1, 2)])
+        self.t["ShareLinkBundle"].documents = types.SimpleNamespace(through=self.bundles)
+        self.fields = {"Correspondent": "correspondent", "DocumentType": "document_type", "StoragePath": "storage_path"}
+        for kind, field in self.fields.items():
+            name = "a" * 16
+            table = self.t[kind] = Table(own(name=name), own(owner=self.anna, name=name), own(name="other"))
+            for doc, x in zip(self.t["Document"], [0, 2, 0, None]):
+                setattr(doc, field, table.rows[x] if x is not None else None)
         self.token, self.sent, self.down = Table(dict(user=self.carla)), [], False
 
         @contextlib.contextmanager
         def atomic():
-            was = [(x, dict(vars(x))) for t in [*self.t.values(), users, self.token] for x in t.rows]
+            saved = [(t, list(t.rows)) for t in (self.tags,)]
+            was = [(x, dict(vars(x))) for t in [*self.t.values(), users, self.token, self.tags] for x in t.rows]
             try:
                 yield
             except BaseException:
+                for t, rows in saved:
+                    t.rows[:] = rows
                 for x, kept in was:
                     vars(x).clear()
                     vars(x).update(kept)
@@ -993,16 +1115,41 @@ class PaperlessTest(unittest.TestCase):
 
     def test_a_queue_that_is_down_leaves_all_of_it_with_who_leaves(self):
         """The documents had a new owner and the search's index the old one, for good: a try again found nothing to move."""
-        was = self.links()
+        was, before = self.links(), self.metadata()
         self.down = True
         with self.assertRaises(OSError):
             self.run_it("give")
         self.assertEqual((self.owners("Document"), self.owners("Tag"), self.links()), (["carla", "carla", "anna", "carla"], ["carla", "carla", "anna"], was))
+        self.assertEqual(self.metadata(), before)
         self.assertEqual(self.run_it("list"), "d 1\nd 2\nd 4\nend\n")
         self.down = False
         self.run_it("give")
         self.assertEqual((set(self.owners("Document")), self.sent, self.run_it("list")), ({"anna"}, [([1, 2, 4], True)], "end\n"))
-        self.assertEqual(self.owners("Tag"), ["carla", "anna", "anna"])                 # (the one whose name Anna has already stays)
+        self.assertEqual(self.owners("Tag"), ["anna"] * 3)
+
+    def metadata(self):
+        return (sorted(self.tags.values_list("document_id", "tag_id")),
+                [[x and x.pk for x in self.t["Document"].values_list(f, flat=True)] for f in self.fields.values()],
+                [[(x.owner.username, x.name) for x in self.t[kind]] for kind in ["Tag", *self.fields]])
+
+    def test_only_transferred_documents_use_the_recipients_matching_names(self):
+        outsider = types.SimpleNamespace(username="ben")
+        self.t["Document"].rows[2].owner = outsider
+        self.t["Tag"].rows[1].name = "bill (2)"
+        before = self.metadata()
+        self.run_it("give")
+        self.assertEqual(self.owners("Document"), ["anna", "anna", "ben", "anna"])
+        tags, references, names = self.metadata()
+        self.assertEqual(tags, [(1, 2), (1, 3), (2, 3), (3, 1)])
+        self.assertEqual(references, [[2, 3, 1, None]] * 3)
+        for group in names:
+            self.assertEqual(len(set(group)), 3)
+            self.assertTrue(all(owner == "anna" and len(name) <= 16 for owner, name in group))
+        for original, moved in zip(before[2], names):
+            self.assertEqual([name for owner, name in moved[1:]], [name for owner, name in original[1:]])
+        self.run_it("give")
+        self.assertEqual(self.metadata(), (tags, references, names))
+        self.assertEqual(self.sent, [([1, 2, 4], True)])
 
     def test_share_links_are_closed_and_opened_for_who_takes_over(self):
         was = self.links()
@@ -1016,6 +1163,21 @@ class PaperlessTest(unittest.TestCase):
         self.assertEqual(self.links(), closed)
         self.run_it("give")
         self.assertEqual((self.links(), set(self.owners("ShareLink"))), (was, {"anna"}))
+
+    def test_links_to_somebody_elses_document_stay_closed(self):
+        doc = self.t["Document"].rows[2]
+        doc.owner = types.SimpleNamespace(username="ben")
+        single = self.t["ShareLink"].rows[0]
+        single.document_id = doc.pk
+        bundle = self.t["ShareLinkBundle"].rows[0]
+        self.bundles.filter(sharelinkbundle_id=bundle.pk, document_id=2).update(document_id=doc.pk)
+        self.run_it("off")
+        closed = single.expiration, bundle.last_error
+        self.run_it("give")
+        self.assertEqual((single.owner, bundle.owner), (self.carla, self.carla))
+        self.assertEqual((single.expiration, bundle.last_error), closed)
+        self.assertEqual(bundle.status, "failed")
+        self.assertEqual(list(self.tags.filter(document_id=doc.pk).values_list("tag_id", flat=True)), [1])
 
 
 class StepsTest(Base):
@@ -1043,7 +1205,346 @@ class StepsTest(Base):
         self.log = ':: x\n{"name": "carla", "app": "cloud@fig", "to": "anna", "came": %s}\n' % json.dumps(words)
         self.jobs[list(self.jobs)[-1]]["state"] = "ok"
 
+    def signouts(self):
+        import test_people as tp
+        h = tp.host("fig", "cloud", "git", "immich", "control", plain=("paperless",))
+        h.standby_of, h.hostname = "", "fig.home"
+        fleet = types.SimpleNamespace(hosts={"fig": h}, dir=self.c.fleet_dir, has_seed=lambda: False, pins=dict,
+                                      resolve_path=lambda p: os.path.join(self.c.fleet_dir, p))
+        self.c.with_apps = lambda: (fleet, {}, [])
+        n = tp.Network(self.c.fleet_dir, [h])
+        n.accounts = tp.answer(tp.person(CARLA, "carla", off=True))
+        for app in ("cloud", "git", "immich"):
+            n.put("fig", app, {CARLA: "on"})
+        return n
+
+    def confirmed(self):
+        """The page tests that start a hand-over need the apps' replies from fig."""
+        n = self.signouts()
+        n.settle()
+        fleetstate.change(self.c.fleet_dir, lambda s: s.update(people=n.kept))
+
+    def test_vaultwarden_by_hand_needs_done_but_does_not_hold_up_other_apps(self):
+        o = self.c.offboarding()
+        o.begin("carla", [], "annas-pixel", {"cloud@fig": "anna", "git@fig": "-"})
+        n = self.signouts()
+        h = n.hosts[0]
+        h.modules.append("vault")
+        h.module_settings["vault"] = {"accounts_client": "x"}
+        n.hook("fig", "vault")
+        with open(n.file("fig", "vault") + ".open", "w") as f:
+            f.write("open %s byhand\n" % CARLA)
+        with open(n.file("fig", "git") + ".open", "w") as f:
+            f.write("open %s shared\n" % CARLA)
+        o.tick()
+        n.settle()
+        vault = n.kept["apps"]["fig/vault"]
+        told = vault.pop("told")
+        fleetstate.change(self.c.fleet_dir, lambda s: s.update(people=n.kept))
+        o.tick()
+        self.assertEqual(o.under_way("carla")["steps"][0]["waits"], ["fig/git", "fig/vault"])
+        self.assertEqual(self.jobs["j1"]["module"], "cloud")
+        self.came("212 files")
+        vault["told"] = told
+        fleetstate.change(self.c.fleet_dir, lambda s: s.update(people=n.kept))
+        o.tick()
+        rec = o.under_way("carla")
+        self.assertEqual(rec["steps"][0]["waits"], ["fig/git"])
+        row, = [r for g in ui._offboard_state("carla", rec) for r in g["rows"] if "Vaultwarden" in r["title"]]
+        self.assertIn("Disable the user", row["sub"])
+        self.assertIn("admin page", row["sub"])
+        self.assertIn("fig", str(row))
+        for item in rec["hand"]:
+            if not item["done"]:
+                o.mark("carla", item["key"], "done", "annas-pixel")
+        self.assertIn("offboard-done:carla:", str(row["buttons"]))
+        o = self.c.offboarding()
+        o.tick()
+        self.assertEqual(len(o.under_way("carla")["hand"]), len(rec["hand"]))
+        os.unlink(n.file("fig", "git") + ".open")
+        n.settle()
+        fleetstate.change(self.c.fleet_dir, lambda s: s.update(people=n.kept))
+        o.tick()
+        self.assertEqual(o.under_way(), [])
+
+    def test_the_page_says_what_keeps_the_signout_open(self):
+        o = self.c.offboarding()
+        o.begin("carla", [], "annas-pixel", {"cloud@fig": "-", "git@fig": "anna"})
+        n = self.signouts()
+        n.hosts[0].module_settings["paperless"] = {"accounts_client": "x"}
+        n.hook("fig", "paperless")
+        for app, reason in (("paperless", "links 2"), ("git", "shared")):
+            with open(n.file("fig", app) + ".open", "w") as f:
+                f.write("open %s %s\n" % (CARLA, reason))
+        n.settle()
+        fleetstate.change(self.c.fleet_dir, lambda s: s.update(people=n.kept))
+        o.tick()
+        rows = ui._offboard_state("carla", o.under_way("carla"))[0]["rows"]
+        self.assertEqual(self.jobs, {})
+        self.assertIn("shared login", str(rows))
+        self.assertIn("public links", str(rows))
+        with open(n.file("fig", "paperless") + ".open", "w") as f:
+            f.write("open %s links 1\n" % CARLA)
+        n.settle()
+        fleetstate.change(self.c.fleet_dir, lambda s: s.update(people=n.kept))
+        o.tick()
+        self.assertEqual(o.under_way("carla")["steps"][0]["actions"]["fig/paperless"], "Close the public link.")
+        os.unlink(n.file("fig", "paperless") + ".open")
+        n.settle()
+        fleetstate.change(self.c.fleet_dir, lambda s: s.update(people=n.kept))
+        o.tick()
+        rows = ui._offboard_state("carla", o.under_way("carla"))[0]["rows"]
+        self.assertIn("shared login", str(rows))
+        self.assertNotIn("public links", str(rows))
+
+    def test_an_unknown_machine_keeps_the_last_signout_open(self):
+        o = self.c.offboarding()
+        o.begin("carla", [], "annas-pixel", {"cloud@fig": "-", "git@fig": "-"})
+        self.confirmed()
+        fleet, _, _ = self.c.with_apps()
+        self.c.with_apps = lambda: (fleet, {}, ["mango"])
+        o.tick()
+        step = o.under_way("carla")["steps"][0]
+        self.assertEqual(step["state"], "begun")
+        self.assertIsNone(step["waits"])
+
+    def test_an_unknown_machine_cannot_hand_over_while_another_app_waits(self):
+        import test_people as tp
+        o = self.c.offboarding()
+        o.begin("carla", [], "annas-pixel", {"cloud@fig": "anna", "git@fig": "-"})
+        n = self.signouts()
+        n.settle()
+        fleetstate.change(self.c.fleet_dir, lambda s: s.update(people=n.kept))
+        fleet, _, _ = self.c.with_apps()
+        fleet.hosts["mango"] = tp.host("mango", "immich")
+        # A previous receipt cannot confirm an app on a machine whose settings are unknown.
+        self.c.with_apps = lambda: (fleet, {}, ["fig"])
+        o.tick()
+        self.assertEqual(self.jobs, {})
+        fig = fleet.hosts.pop("fig")
+        self.c.with_apps = lambda: (fleet, {}, [])
+        o.tick()
+        self.assertEqual(self.jobs, {})
+        fleet.hosts["fig"] = fig
+        o.tick()
+        self.assertEqual(self.jobs["j1"]["module"], "cloud")
+        self.assertEqual(o.under_way("carla")["steps"][0]["waits"], ["mango/immich"])
+
+    def test_a_missing_machine_does_not_count_as_a_signout(self):
+        o = self.c.offboarding()
+        o.begin("carla", [], "annas-pixel", {"cloud@fig": "anna", "git@fig": "-"})
+        self.signouts()
+        self.c.with_apps()[0].hosts.clear()
+        o.tick()
+        self.assertEqual((self.jobs, self.states()["account"]), ({}, "begun"))
+
+    def test_a_partial_list_from_an_older_check_cannot_release_a_handover(self):
+        o = self.c.offboarding()
+        rec = o.begin("carla", [], "annas-pixel", {"cloud@fig": "anna", "git@fig": "-"})
+        rec["steps"][0].update(state="begun", disabled=rec["begun"], pid=CARLA, waits=["mango/immich"])
+        o._write(rec)
+        with mock.patch.object(self.c, "with_apps", side_effect=KiwiError("The settings could not be read.")):
+            o.tick()
+        self.assertEqual(self.jobs, {})
+        self.assertIn("mango/immich", o.under_way("carla")["steps"][0]["waits"])
+
+    def test_nobody_still_waits_for_signout_across_restart(self):
+        o = self.c.offboarding()
+        o.begin("carla", ["ssh"], "annas-pixel", {"cloud@fig": "-", "git@fig": "anna"})
+        n = self.signouts()
+        def account():
+            return o.under_way("carla")["steps"][0]
+        def settle():
+            n.settle()
+            fleetstate.change(self.c.fleet_dir, lambda s: s.update(people=n.kept))
+            o.tick()
+        o.tick()
+        self.assertEqual(account()["state"], "begun")
+        self.assertEqual(account()["waits"], ["fig/cloud", "fig/git", "fig/immich"])
+        self.assertEqual([j["action"] for j in self.jobs.values()], ["rotate"])
+        self.done("j1")
+        for app in ("cloud", "immich"):
+            open(n.file("fig", app) + ".down", "w").close()
+        settle()
+        self.assertEqual(account()["waits"], ["fig/cloud", "fig/immich"])
+        self.assertEqual(self.jobs["j2"]["module"], "git")
+        self.came("3 repositories")
+        self.assertEqual(n.users("fig", "cloud")[CARLA], "on")
+        self.assertIn("Nextcloud", self.ask("/accounts/offboard/carla")[1])
+        o = self.c.offboarding()
+        os.unlink(n.file("fig", "cloud") + ".down")
+        settle()
+        self.assertEqual(account()["waits"], ["fig/immich"])
+        self.assertEqual(n.users("fig", "cloud")[CARLA], "off")
+        # A machine switched off in the settings has supplied no new receipt.
+        n.hosts[0].modules.remove("immich")
+        settle()
+        self.assertEqual(account()["waits"], ["fig/immich"])
+        n.hosts[0].modules.append("immich")
+        before = self.c.clock()
+        self.c.clock = lambda: before + offboard.REPORT_WAIT + 1
+        o.tick()
+        self.assertEqual(account()["state"], "failed")
+        self.assertIn("Immich", account()["error"])
+        self.assertIn("retry", account()["error"])
+        with self.assertRaises(KiwiError):
+            o.mark("carla", "account", "skip", "annas-pixel")
+        for item in o.under_way("carla")["hand"]:
+            if not item["done"]:
+                o.mark("carla", item["key"], "done", "annas-pixel")
+        o.tick()
+        self.assertIsNotNone(o.under_way("carla"))
+        os.unlink(n.file("fig", "immich") + ".down")
+        settle()
+        self.assertEqual((o.under_way(), n.users("fig", "immich")[CARLA]), ([], "off"))
+        self.assertEqual(self.asked.count(("disable", "carla")), 1)
+
+    def test_a_failed_read_does_not_reopen_confirmed_signouts(self):
+        o = self.c.offboarding()
+        self.confirmed()
+        o.begin("carla", [], "annas-pixel", {"cloud@fig": "-", "git@fig": "-"})
+        o.tick()
+        rec = o.under_way("carla")
+        step = rec["steps"][0]
+        self.assertEqual(step["state"], "ok")
+        for delay, error in ((1, KiwiError), (offboard.REPORT_WAIT + 1, OSError)):
+            with self.subTest(delay=delay), mock.patch.object(fleetstate, "read", side_effect=error), mock.patch.object(self.c, "clock", return_value=step["at"] + delay):
+                o._write(rec)
+                o._signouts(rec, step)
+                self.assertEqual(o.under_way("carla")["steps"][0], step)
+
+    def test_reenabled_while_other_steps_run_is_not_done(self):
+        import test_people as tp
+        o = self.c.offboarding()
+        o.begin("carla", [], "annas-pixel", {"cloud@fig": "-", "git@fig": "-"})
+        n = self.signouts()
+        o.tick()
+        n.settle()
+        fleetstate.change(self.c.fleet_dir, lambda s: s.update(people=n.kept))
+        o.tick()
+        self.assertEqual(self.states()["account"], "ok")
+        for item in o.under_way("carla")["hand"]:
+            if not item["done"]:
+                o.mark("carla", item["key"], "done", "annas-pixel")
+        n.accounts = tp.answer(tp.person(CARLA, "carla"))
+        people.ask(n.kept, on=["carla"])
+        n.settle()
+        self.assertEqual(n.users("fig", "cloud")[CARLA], "on")
+        fleetstate.change(self.c.fleet_dir, lambda s: s.update(people=n.kept))
+        o.tick()
+        self.assertIsNotNone(o.under_way("carla"))
+        self.assertEqual(self.states()["account"], "failed")
+        o.mark("carla", "account", "retry", "annas-pixel")
+        o.tick()
+        self.assertEqual(self.asked.count(("disable", "carla")), 2)
+
+    def test_retry_signout_only_and_no_transfer_until_confirmed(self):
+        o = self.c.offboarding()
+        o.begin("carla", [], "annas-pixel", {"cloud@fig": "anna", "git@fig": "-"})
+        self.signouts()
+        self.c.people_soon = mock.Mock()
+        o.tick()
+        before = self.c.clock()
+        self.c.clock = lambda: before + offboard.REPORT_WAIT + 1
+        o.tick()
+        o.mark("carla", "account", "retry", "annas-pixel")
+        o.tick()
+        self.assertEqual(self.asked.count(("disable", "carla")), 1)
+        self.c.people_soon.assert_called_once()
+        self.assertEqual((self.jobs, self.states()["account"]), ({}, "begun"))
+
+    def test_an_active_account_blocks_completion_even_on_an_old_record(self):
+        import test_people as tp
+        o = self.c.offboarding()
+        rec = o.begin("carla", [], "annas-pixel", {"cloud@fig": "-", "git@fig": "-"})
+        n = self.signouts()
+        n.settle()
+        n.accounts = tp.answer(tp.person(CARLA, "carla"))
+        for enabled_here in (False, True):
+            with self.subTest(enabled_here=enabled_here):
+                if enabled_here:
+                    people.ask(n.kept, on=["carla"])
+                n.settle()
+                fleetstate.change(self.c.fleet_dir, lambda s: s.update(people=n.kept))
+                rec["steps"][0] = dict(key="account", title="Account", state="ok", at=rec["begun"])
+                if not enabled_here:
+                    rec["steps"][0].update(pid=CARLA, disabled=rec["begun"])
+                o._write(rec)
+                o.tick()
+                self.assertEqual(self.states()["account"], "failed")
+                self.assertIn("enabled", o.under_way("carla")["steps"][0]["error"])
+
+    def test_disable_that_reports_active_cannot_start_a_handover(self):
+        o = self.c.offboarding()
+        o.begin("carla", [], "annas-pixel", {"cloud@fig": "anna", "git@fig": "-"})
+        self.c.accounts = lambda *a, **kw: {"active": True}
+        o.tick()
+        self.assertEqual((self.jobs, self.states()["account"]), ({}, "failed"))
+
+    def test_removing_roles_cannot_lose_the_disabled_id(self):
+        o = self.c.offboarding()
+        rec = o.begin("carla", [], "annas-pixel", {"cloud@fig": "anna", "git@fig": "-"})
+        rec["steps"][0].pop("pid")          # (begun before the steps kept it)
+        o._write(rec)
+        self.c.accounts = mock.Mock(side_effect=[dict(active=False, id=CARLA), KiwiError("The accounts did not answer.")])
+        o.tick()
+        self.assertEqual(self.states()["account"], "failed")
+        self.people.pop()
+        self.confirmed()
+        o.mark("carla", "account", "retry", "annas-pixel")
+        o.tick()
+        self.assertEqual(o.under_way("carla")["steps"][0]["pid"], CARLA)
+        self.assertEqual(self.jobs["j1"]["module"], "cloud")
+
+    def test_the_answer_about_another_account_ends_nothing(self):
+        o = self.c.offboarding()
+        o.begin("carla", [], "annas-pixel", {"cloud@fig": "anna", "git@fig": "-"})
+        self.c.accounts = mock.Mock(return_value=dict(active=False, id=BEN))
+        self.confirmed()
+        o.tick()
+        step = o.under_way("carla")["steps"][0]
+        self.assertEqual((step["state"], step["pid"], step["error"]), ("failed", CARLA, "Kiwi could not check the account ID."))
+        self.assertEqual(self.jobs, {})
+
+    def test_old_record_cannot_use_another_deleted_accounts_receipts(self):
+        o = self.c.offboarding()
+        rec = o.begin("carla", [], "annas-pixel", {"cloud@fig": "anna", "git@fig": "-"})
+        rec["steps"][0] = dict(key="account", title="Account", state="ok", at=rec["begun"])
+        o._write(rec)
+        self.confirmed()
+        self.people.pop()
+        o.tick()
+        self.assertEqual(self.jobs, {})
+        self.assertNotEqual(self.states()["account"], "ok")
+
+    def test_old_record_checks_the_apps_without_restarting(self):
+        o = self.c.offboarding()
+        rec = o.begin("carla", [], "annas-pixel", {"cloud@fig": "-", "git@fig": "-"})
+        rec["steps"][0] = {"key": "account", "state": "ok", "title": "Account", "at": rec["begun"]}
+        o._write(rec)
+        n = self.signouts()
+        n.settle()
+        n.kept["apps"]["fig/git"].pop("told")
+        fleetstate.change(self.c.fleet_dir, lambda s: s.update(people=n.kept))
+        o.tick()
+        step = o.under_way("carla")["steps"][0]
+        self.assertEqual((step["state"], step["waits"], self.asked), ("begun", ["fig/git"], []))
+        rec = o.under_way("carla")
+        rec["steps"][0].pop("pid")
+        o._write(rec)
+        o.tick()
+        self.assertEqual(o.under_way("carla")["steps"][0].get("pid"), CARLA)
+        self.c.people_soon = mock.Mock()
+        self.c._people_looked = self.c.clock() - people.AGAIN_WAITING
+        self.c.people_tick()
+        self.c.people_soon.assert_called_once()
+        n.settle()
+        fleetstate.change(self.c.fleet_dir, lambda s: s.update(people=n.kept))
+        o.tick()
+        self.assertEqual(self.states()["account"], "ok")
+
     def test_the_view_the_steps_and_the_end(self):
+        self.confirmed()
         code, v = self.call("annas-pixel", {})
         self.assertEqual((code, [x["key"] for x in v["take"]], v["take_error"]), (200, ["cloud@fig", "git@fig", "immich@fig"], ""))
         page = self.ask("/accounts/offboard/carla")[1]
@@ -1075,6 +1576,7 @@ class StepsTest(Base):
         self.assertNotIn("212 files", page)
 
     def test_no_word_of_a_success_that_brought_nothing(self):
+        self.confirmed()
         self.call("annas-pixel", {"rotate": [], "over": {"cloud@fig": "anna"}})
         self.came("")
         self.assertEqual(self.over()["state"], "ok")
@@ -1084,6 +1586,7 @@ class StepsTest(Base):
         self.assertNotIn("anna has it", json.dumps(ui.offboard_place({"name": "carla", "record": rec})))
 
     def test_nothing_moves_while_the_account_is_on(self):
+        self.confirmed()
         self.dead.add("disable")
         code, v = self.call("annas-pixel", {"rotate": [], "over": {"cloud@fig": "anna"}})
         self.assertEqual((code, self.states()["account"], self.jobs), (200, "failed", {}))
@@ -1092,6 +1595,7 @@ class StepsTest(Base):
         self.assertEqual((self.states()["account"], [j["at"] for j in self.jobs.values()]), ("ok", ["carla>anna"]))
 
     def test_skip(self):
+        self.confirmed()
         self.assertEqual(self.call("annas-pixel", {"rotate": [], "over": {"cloud@fig": "anna"}})[0], 200)
         self.jobs["j1"]["state"] = "failed"
         self.over()
@@ -1110,6 +1614,7 @@ class StepsTest(Base):
         self.assertEqual(self.c.argv("handover", ["fig"], at="carla>anna", module="cloud")[-4:], ["handover", "carla", "cloud@fig", "anna"])
 
     def test_apps_that_do_not_answer_stay_in_the_record(self):
+        self.confirmed()
         def dead(name):
             raise KiwiError("the apps did not answer in time")
         self.c.handover_look = dead
@@ -1155,6 +1660,7 @@ class StepsTest(Base):
     def test_an_app_nobody_was_asked_about_asks(self):
         """In the lab, 30 Dec: Nextcloud did not answer the page, so there was no choice; it did when the offboarding began, and 204 files
         stayed with nobody, without a word."""
+        self.confirmed()
         code, v = self.call("annas-pixel", {"rotate": [], "over": {"git@fig": "-"}})
         self.assertEqual((code, self.jobs), (200, {}))
         s, = [s for s in v["record"]["steps"] if s["key"].startswith("over:")]
@@ -1254,6 +1760,7 @@ class StepsTest(Base):
 
     def test_a_switch_that_is_off_rotates_nothing(self):
         """A client that sends a switch's state sends "None" or "no" for one that is off: only on is on."""
+        self.confirmed()
         csrf = re.search(r'name="csrf" value="([^"]+)"', self.ask("/accounts/offboard/carla")[1]).group(1)
         for off in "None", "no":
             self.assertEqual(self.ask("/accounts/offboard/carla", {"rotate:seed": off, "rotate:ssh": "yes", "take:cloud@fig": "ben", "csrf": csrf})[0], 303)
@@ -1393,6 +1900,45 @@ class StepsTest(Base):
         rec = {"name": "carla", "steps": [step("over:git@fig", "Git (Forgejo)"), step("over:cloud@fig", "Files (Nextcloud)")], "hand": []}
         sheets = [p for p in ui.offboard_place({"name": "carla", "display": "", "record": rec})["parts"] if p["kind"] == "sheet"]
         self.assertEqual([[g["title"] for g in p["parts"]] for p in sheets], [["Hand over now"], [""]])
+
+    def test_vaultwarden_has_a_manual_line_even_without_a_listed_site(self):
+        import test_people as tp
+        h = tp.host("fig", plain=("vault",))
+        h.standby_of, h.hostname = "", "fig.home"
+        fleet = types.SimpleNamespace(hosts={"fig": h}, dir=self.c.fleet_dir, has_seed=lambda: False, pins=dict,
+                                      resolve_path=lambda p: os.path.join(self.c.fleet_dir, p))
+        self.c.with_apps = lambda: (fleet, {}, [])
+        sites = ["vault.fig.home"]
+        self.c.fleet_info = lambda **kw: {"hosts": [{"name": "fig", "modules": ["vault"], "sites": sites}]}
+        o = self.c.offboarding()
+        self.assertIn("user:fig/vault", [x["key"] for x in o.view("carla")["hand"]])
+        os.makedirs(fleet.resolve_path("secrets/accounts"), exist_ok=True)
+        with open(cli.accounts_file(fleet, "fig", "vault"), "w") as f:
+            json.dump({"client": "vault-fig"}, f)
+        v = o.view("carla")
+        self.assertEqual(v["take"], [])
+        row, = [x for x in v["hand"] if "vault" in x["key"]]
+        self.assertEqual((row["key"], row["group"], row["do"]), ("give:vault@fig", "take", "https://vault.fig.home"))
+        self.assertIn("Open Vaultwarden", str(ui.takes_over(v)))
+        self.assertNotIn("take:vault", str(ui.takes_over(v)))
+        sites.clear()
+        h.module_settings["vault"]["vault_domain"] = "https://pw.example.org/"
+        rec = o.begin("carla", [], "annas-pixel")
+        self.assertIn("give:vault@fig", [x["key"] for x in rec["hand"]])
+        manual, = [x for x in rec["hand"] if x["key"] == "give:vault@fig"]
+        self.assertEqual(manual["do"], "https://pw.example.org")
+        self.assertEqual(manual["why"], "Give their organisations a new owner.")
+        n = tp.Network(self.c.fleet_dir, [h])
+        n.put("fig", "vault", {CARLA: "on"})
+        n.accounts = tp.answer(tp.person(CARLA, "carla", off=True))
+        o.tick()
+        self.assertEqual(self.states()["account"], "begun")
+        n.settle()
+        fleetstate.change(self.c.fleet_dir, lambda s: s.update(people=n.kept))
+        o.tick()
+        self.assertEqual((self.states()["account"], n.users("fig", "vault")[CARLA]), ("ok", "off"))
+        self.assertFalse(next(x for x in o.under_way("carla")["hand"] if x["key"] == "give:vault@fig")["done"])
+        self.assertEqual(self.jobs, {})
 
     def test_a_user_of_the_apps_own_has_one_line(self):
         """Paperless stood under Users in the apps and once more under By hand, each with a Done of its own (31 Dec 2026)."""

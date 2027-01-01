@@ -43,13 +43,15 @@ ids = json.load(open(at + "/ids")) if there("ids") else {}         # (the number
 ids = {n: int(ids.get(n, n)) for n in disk if disk[n][1]}
 def cut(what):       # (a power cut right after it)
     if there("cut." + what): os.remove(at + "/cut." + what); os.kill(os.getppid(), 9)
-if a[0] == "encrypt":
+if a[0] == "encrypt" and sys.stdin.read() == "x":
+    print(fake_token.token(json.loads(a[2])))
+elif a[0] == "encrypt":
     if there("breaks"): open(at + "/broken.dump", "w")       # (the room is measured with this: the dump after it breaks off)
     jwe = fake_token.token(json.loads(a[2]))
     print(jwe.ljust(int(open(at + "/size.new").read()) if there("size.new") else size, "j"))
 elif a[0] == "decrypt":     # (the one for away from home answers nobody until a person opened it, or it is Automatic there)
     url = lambda pin: not there("public") if "vpn.example.org" in pin["url"] else there("silent")
-    sys.exit(0 if fake_token.opens(sys.stdin.read().split(".")[0] + ".", lambda pin: not url(pin)) else 1)
+    sys.exit(0 if fake_token.opens(sys.stdin.read().split(".")[0] + ".", lambda pin: not url(pin) and not there("silent.new")) else 1)
 elif a[:2] == ["token", "export"]:
     print("j" * size)
 elif a[0] == "luks" and a[1] == "list":
@@ -143,7 +145,7 @@ class TestTheDisk(Agent):
     def facts(self):
         """What its report says of its disk."""
         at = clientagent.FACTS.replace("/var/lib/kiwi-client", self.t + "/state").replace("/run/kiwi-away", self.t + "/run/kiwi-away")
-        lines = [x for x in at.splitlines() if "bound_to" in x or "away_" in x]
+        lines = [x for x in at.splitlines() if "bound_to" in x or "away_" in x or "echo \"unlock " in x]
         said = subprocess.run(["bash", "-c", "\n".join(lines).replace("%%", "%")], capture_output=True, text=True, env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"])).stdout
         return clientagent.parse(said)
 
@@ -243,6 +245,11 @@ class TestTheDisk(Agent):
                 have = self.disk()
                 self.assertEqual((have["0"], have["31"], self.read("state/away.slot")), ("password", "away", "31\n"))
                 self.assertEqual((sorted(set(have) - {"0", "31"}), self.read("state/unlock.slot")), (left, home + "\n"))
+
+    def test_the_agent_reports_a_removed_home_slot(self):
+        self.profiled(home=None)
+        self.assertEqual(self.disk(), {"0": "password"})
+        self.assertEqual(self.facts().get("unlock"), "unbound")
 
     def test_the_slot_for_away_is_no_other_way_in(self):
         """Its key answers nobody On demand, and it goes with its switch: a disk with nothing else keeps its binding for home."""
@@ -406,7 +413,9 @@ class TestTheDisk(Agent):
         self.assertEqual(self.disk(), {"0": "password", "1": "home", "31": "away"})
         for f in ("adv", "signed"):                                                          # (the masters' port answers)
             self.w(f, "x\n")
+        self.w("bin/timeout", '#!/bin/sh\n[ "$3" != decrypt ] || echo "$1" >> %s/waits\nexec /usr/bin/timeout "$@"\n' % self.t, 0o755)
         self.profiled(home=HOME_2, away=AWAY)
+        self.assertEqual(len(self.read("waits").split()), 1)
         self.assertEqual(self.disk()["2"], "home-new")
         self.assertEqual(self.read("state/unlock.slot"), "2\n")
         self.assertEqual(sorted(self.disk().values()), ["away", "home-new", "password"])     # (bound again once home's old one was gone)
@@ -427,6 +436,14 @@ class TestTheDisk(Agent):
         self.profiled(home=HOME_2, away=AWAY)                                               # another binding for home: there may be room now
         self.assertIn("away", self.disk().values())
         self.assertIsNone(self.facts().get("away_full"))
+
+    def test_an_unanswered_policy_never_makes_room_by_removing_away(self):
+        self.w("size", "4000")
+        self.profiled(away=AWAY)
+        self.w("silent.new", "")
+        self.profiled(home=HOME_2, away=AWAY)
+        self.assertEqual(self.read("bound").split(), ["31"])
+        self.assertEqual(self.disk(), {"0": "password", "1": "home", "31": "away"})
 
     def test_a_policy_that_never_fits_costs_nothing(self):
         """The one for away from home made room for it, and only then the header was found to be too small all the same."""

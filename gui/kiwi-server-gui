@@ -3707,28 +3707,30 @@ class AccountsDialog(OffboardPages, Area):
         return uimod.account_people(people, play_group, missing)
 
     def build(self, got):
+        from kiwiserver import oauth
         self.remove_admin = got.get("remove_admin", {})
+        sign_ins = oauth.sign_ins(self.win.doc.path)
         if CLASSIC_UI:
-            return self.build_classic(got)
+            return self.build_classic(got, sign_ins)
         people, perr = got["people"]
         play = got.get("play") or {}
         self.play_group = play.get("group") or ""
         hosts = got.get("hosts") or []
         has = any("accounts" in (h.get("modules") or []) for h in hosts)
         jr, ji = got["jrequests"][0], got["jinvites"][0]
-        titles, secrets_dir = self.win.part_titles(), os.path.join(self.win.doc.dir, "secrets", "accounts")
+        titles = self.win.part_titles()
         view = {"available": people is not None or has, "people": self.account_rows(people or [], self.play_group, got.get("admins", {})),
                 "invites": got["invites"][0] or [], "waiting": [r for r in got["requests"][0] or [] if r.get("state") == "waiting"],
                 "jabber": None if jr is None and ji is None else {"waiting": [r for r in jr or [] if r.get("state") == "waiting"],
                                                                  "invites": ji or []},
                 "error": "The accounts could not be asked: %s" % (perr or "no answer") if people is None and has else "",
                 "id_host": uimod.accounts_host(got.get("listed")), "play": bool(self.play_group),
-                "public": self.public_view(got, titles, secrets_dir),
+                "public": self.public_view(got, titles, sign_ins),
                 "offboards": got.get("offboarding") is not None, "offboarding": got.get("offboarding") or [],
                 "access": peoplemod.everybody(fleetstate.read(self.win.doc.dir), has, "public" in got),
                 "emergency_only": got.get("emergency_only"), "remove_admin": self.remove_admin,
                 "connectable": [{"host": h["name"], "module": m, "label": label if m in ("control", "control-page") else titles.get(m) or label,
-                                 "connected": os.path.isfile(os.path.join(secrets_dir, "%s-%s.json" % (h["name"], m)))}
+                                 "connected": (h["name"], m, False) in sign_ins}
                                 for h in hosts for m, label in self.CONNECTABLE
                                 if uimod.SSO_MODULE.get(m, m) in (h.get("modules") or [])]}
         place, self.people_now = uimod.accounts(view), view["people"]
@@ -3767,7 +3769,7 @@ class AccountsDialog(OffboardPages, Area):
         self.nav.add(Adw.NavigationPage(child=tb, title="Accounts"))
         self.set_child(self.nav)
 
-    def public_view(self, got, titles, secrets_dir):
+    def public_view(self, got, titles, sign_ins):
         """The accounts for people from outside, for uimod.accounts: None without the app accounts-public."""
         pub = got.get("public")
         if not pub:
@@ -3778,7 +3780,7 @@ class AccountsDialog(OffboardPages, Area):
                 "id_host": uimod.accounts_host(got.get("listed"), "accounts-public"),
                 "error": "The public accounts could not be asked: %s" % (why or "no answer") if people is None else "",
                 "connectable": [{"host": h["name"], "module": m, "label": titles.get(m) or dict(self.CONNECTABLE)[m],
-                                 "connected": os.path.isfile(os.path.join(secrets_dir, "%s-%s-public.json" % (h["name"], m)))}
+                                 "connected": (h["name"], m, True) in sign_ins}
                                 for h in got.get("hosts") or [] for m in uimod.PUBLIC_SSO if m in (h.get("modules") or [])]}
 
     def sub(self, rest, *_):
@@ -4000,7 +4002,7 @@ class AccountsDialog(OffboardPages, Area):
         module, _c, host = rest.partition(":")
         self.act(["connect", host, module] + list(extra), "Single sign-on on %s, not applied yet on %s" % (host, host))
 
-    def build_classic(self, got):
+    def build_classic(self, got, sign_ins):
         page = Adw.PreferencesPage()
         people, perr = got["people"]
         intro = Adw.PreferencesGroup(description=(
@@ -4123,10 +4125,9 @@ class AccountsDialog(OffboardPages, Area):
         if people is not None and connectable:
             g = Adw.PreferencesGroup(title="Single sign-on",
                                      description="Enable it for one, then apply its machine: it offers \u201cSign in with accounts\u201d.")
-            secrets_dir = os.path.join(self.win.doc.dir, "secrets", "accounts")
             for host, m, label in connectable:
                 row = Adw.ActionRow(title=label, subtitle=host)
-                if os.path.isfile(os.path.join(secrets_dir, "%s-%s.json" % (host, m))):
+                if (host, m, False) in sign_ins:
                     row.add_suffix(Gtk.Label(label="single sign-on on", css_classes=["dim-label"]))
                 else:
                     b = Gtk.Button(label="Enable single sign-on", valign=Gtk.Align.CENTER)
@@ -16483,7 +16484,7 @@ class Window(Adw.ApplicationWindow):
                               body="It shows an address and a setup code on its screen. Type both here: the code shows "
                                    "that you are at that machine. Then it is adopted into this network and set up.")
         address = Gtk.Entry(placeholder_text="IP address, like 192.168.1.40")
-        code = Gtk.Entry(placeholder_text="Setup code, like abcd-1234")
+        code = Gtk.Entry(placeholder_text="Setup code, like abcd-efgh-2345")
         does = Gtk.DropDown.new_from_strings([label for _k, label in self.PRESETS])
         name = Gtk.Entry(placeholder_text="Name (made up when left empty)")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)

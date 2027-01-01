@@ -12865,10 +12865,10 @@ class Control:
                     noted = self._rev() != stamp[1]
                 # each machine whose pieces this run made (`NAME PLAIN SECRET`), also when another one's failed: what changed before
                 # the run began is in them (_join_rules)
-                made = self.__dict__.setdefault("_made_at", {})
+                made, made_of = self.__dict__.setdefault("_made_at", {}), self.__dict__.setdefault("_made_of", {})
                 for line in r.stdout.splitlines():
                     if len(line.split()) == 3 and HOST.match(line.split()[0]):
-                        made[line.split()[0]] = began
+                        made[line.split()[0]], made_of[line.split()[0]] = began, stamp
                         self._pieces_missing.discard(line.split()[0])      # (made now: no longer failed)
                 self._know_names()
             finally:
@@ -13024,7 +13024,8 @@ class Control:
         be bound to it there kept its old binding, and the task failed. The lab, 31 Dec 2026.) Made while the task ran is before too: it can
         have changed the network after that (a new VPN key, and the agent put the old one back. The lab, 1 Jan 2027). New ones are being
         made (publish), and the next report hears of them."""
-        if self._pieces_stamp == (self._gen, self._rev(), tuple(self.kiwi)):
+        # (its own pieces can be of the network as it is now while another machine's fail: that one holds nobody else back)
+        if (self._gen, self._rev(), tuple(self.kiwi)) in (self._pieces_stamp, (self.__dict__.get("_made_of") or {}).get(name)):
             return False
         made = (self.__dict__.get("_made_at") or {}).get(name, 0)
         return any(j.get("action") in CHANGES and j.get("started") and name in (j.get("hosts") or [name])

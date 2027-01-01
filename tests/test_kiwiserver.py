@@ -30479,6 +30479,16 @@ class TestFirstRunPage(StoreBase):
                 with self.subTest("made while it ran", state=state, ended=ended), task(at=-3, state=state, ended=ended):
                     self.assertEqual(bool(self.c.want(name)), want)
                     self.assertFalse(self.c._older_than_its_task(other))
+        # another machine's pieces cannot be made: this one's are of the network as it is, and a backup that runs for hours holds them not
+        lines, run = "%s %s %s\n" % (name, "a" * 64, "b" * 64), subprocess.run
+
+        def half(argv, **kw):
+            return mock.Mock(returncode=1, stdout=lines, stderr="error: no bundle for: %s" % other) if "pieces" in argv else run(argv, **kw)
+        with mock.patch.object(controlmod.subprocess, "run", half), task("backup", (), -3, "running"):
+            self.c.publish(wait=True)
+            self.assertNotEqual(self.c._pieces_stamp, (self.c._gen, self.c._rev(), tuple(self.c.kiwi)))
+            self.assertFalse(self.c._older_than_its_task(name))
+            self.assertTrue(self.c._older_than_its_task(other))
         with task(at=0):
             self.c.publish(wait=True)
             self.assertGreater(self.c._made_at[name], made)

@@ -126,7 +126,8 @@ fi
 if [ -s /var/lib/kiwi-client/unlock.json ]; then [ -s /var/lib/kiwi-client/unlock.slot ] && echo "unlock bound" || echo "unlock waits"; fi
 [ ! -s /var/lib/kiwi-client/unlock.slot ] || [ ! -s /var/lib/kiwi-client/unlock.sum ] || echo "bound_to $(cut -c1-12 /var/lib/kiwi-client/unlock.sum)"
 [ ! -s /var/lib/kiwi-client/away.slot ] || [ ! -s /var/lib/kiwi-client/away.sum ] || echo "away_to $(cut -c1-12 /var/lib/kiwi-client/away.sum)"
-# this start had Kiwi Agent's part of the boot system, or the next one has it, or its OS image brings a boot system without it
+# this start had Kiwi Agent's part of the boot system, or the next one has it, or its OS image brings a boot system without it, or there is none for it
+[ ! -e /var/lib/kiwi-client/boot.none ] || echo "away_boot none"
 [ -s /var/lib/kiwi-client/boot.sum ] || command -v rpm-ostree >/dev/null 2>&1 && echo "away_boot $(if [ -d /run/kiwi-away ]; then echo ready; elif [ -s /var/lib/kiwi-client/boot.sum ]; then echo next; else echo image; fi)"
 [ ! -s /var/lib/kiwi-client/away.full ] || [ "$(cat /var/lib/kiwi-client/away.full)" != "$(sha256sum < /var/lib/kiwi-client/away.json 2>/dev/null | cut -d' ' -f1)" ] || echo "away_full $(cut -c1-12 /var/lib/kiwi-client/away.full)"
 # two masters, everything through the VPN: which one carries its Internet now (a: its first connection, b: its
@@ -423,7 +424,7 @@ away_free() {   # DEV: that slot. None where the header or its bindings cannot b
     head=$(LC_ALL=C cryptsetup luksDump "$1" </dev/null 2>/dev/null) && disk_slots <<< "$head" >/dev/null &&
         listed=$(clevis luks list -d "$1" </dev/null 2>/dev/null) || return 1
     awk '/^Version:/ {v=$2} /^Key Slot [0-7]: ENABLED/ {u[substr($3,1,1)+0]=1} /^[0-9]+: / {sub(":","",$1); u[$1+0]=1}
-        /^Keyslots:/ {k=1} /^Tokens:/ {k=0} k && /^  [0-9]+: / {sub(":","",$1); u[$1+0]=1}
+        /^Keyslots:/ {k=1} /^Digests:/ {k=0} k && /^  [0-9]+: / {sub(":","",$1); u[$1+0]=1}      # (and the numbers of the tokens)
         END {for (i=(v==1 ? 7 : 31); i>0; i--) if (!(i in u)) {print i; exit 0}; exit 1}' <<< "$head"$'\n'"$listed"
 }
 away_urls() { grep -oE '"url":[[:space:]]*"[^"]*"' | cut -d'"' -f4 | sort -u; }        # the Tang servers of a policy, or of a binding as Clevis lists it
@@ -883,10 +884,10 @@ unlocked() {    # POLICY or an explicit request to unbind
     all_settled
     key=
 }
-away_image() { command -v rpm-ostree >/dev/null 2>&1 && [ ! -d /run/kiwi-away ]; }
+away_image() { [ -e "$st/boot.none" ] || { command -v rpm-ostree >/dev/null 2>&1 && [ ! -d /run/kiwi-away ]; }; }
 away() {        # POLICY or nothing: its disk bound to its key behind the masters' public port, or unbound. Nothing answers for that key now (On
     # demand: only a person opens it), so the first Unlock disk away from home is what proves it. The slot for home never changes here
-    local cfg=$1 dev sum key slot new
+    local cfg=$1 dev sum key slot new last
     dev=$(luks)
     if [ -z "$cfg" ]; then
         rm -f "$st/away.json"
@@ -903,11 +904,13 @@ away() {        # POLICY or nothing: its disk bound to its key behind the master
         # is a network: at home the public port opened the disk, or a silent master holds it up (lab, 30 Dec 2026). Looked at again, for a newer image
         : > "$st/away.tried"
         if [ -s "$st/away.slot" ]; then [ -n "$dev" ] && away_gone "$dev" || return 0; fi
-        [ -e "$st/away.image" ] || say "its OS image's boot system does not unlock it away from home: the LUKS password does"
+        [ -e "$st/away.image" ] || say "its $([ -e "$st/boot.none" ] || echo "OS image's ")boot system does not unlock it away from home: the LUKS password does"
         : > "$st/away.image"; return 0
     fi
     [ ! -e "$st/boot.failed" ] || return 0
     rm -f "$st/away.image"
+    # The part of the boot system first: a start with the slot and without it asked for both in turn at home (the outside review, 1 Jan 2027)
+    [ -s "$st/boot.sum" ] || command -v rpm-ostree >/dev/null 2>&1 || return 0
     sum=$(sha256sum < "$st/away.json" | cut -d' ' -f1)
     [ -n "$dev" ] && [ -s "$st/unlock.slot" ] || return 0            # (the binding for home comes first)
     [ -s "$st/away.slot" ] && [ "$sum" = "$(cat "$st/away.sum" 2>/dev/null)" ] && return 0
@@ -921,7 +924,9 @@ away() {        # POLICY or nothing: its disk bound to its key behind the master
     }
     # Its slot is noted before it is made, and on the disk with each step: a power cut left one that nobody knew
     new=$(away_free "$dev") && { echo "$new"; echo "$sum"; away_urls < "$st/away.json"; } > "$st/away.rollback.new" && put "$st/away.rollback" || return 1
-    printf '%%s' "$key" | clevis luks bind -y -k - -s "$new" -d "$dev" sss "$cfg" >/dev/null 2>"$err" || {
+    # (its token has that number too: Debian's boot system asks in the order of the tokens, and after a new key for home it asked this one first)
+    last=(); ! LC_ALL=C cryptsetup luksDump "$dev" </dev/null 2>/dev/null | grep -Eq '^Version:[[:space:]]+2[[:space:]]*$' || last=(-t "$new")
+    printf '%%s' "$key" | clevis luks bind -y -k - -s "$new" "${last[@]}" -d "$dev" sss "$cfg" >/dev/null 2>"$err" || {
         say "its disk could not be bound for away from home: $(tr '\n' ' ' < "$err" | cut -c1-160)"; away_rollback "$dev"; return 0; }
     key=
     slots "$dev" | grep -qx "$new" || return 1
@@ -3355,6 +3360,8 @@ if [ "$out" = 200 ]; then
     elif [ ! -e "$st/unlock.hold" ] && [ -s "$st/unlock.slot" ] && [ -s "$st/unlock.json" ] && [ -z "$(find "$st/unlock.tried" -mmin -5 2>/dev/null)" ] \
             && { [ -s "$st/unlock.before" ] || [ "$(sha256sum < "$st/unlock.json" | cut -d' ' -f1)" != "$(cat "$st/unlock.sum" 2>/dev/null)" ]; }; then
         unlocked "$(cat "$st/unlock.json")"      # a new policy that waited for its rings, or what a power cut left
+    elif [ -s "$st/unlock.slot" ] && [ "$(cat "$st/boot.sum" 2>/dev/null)" != "$AWAY_BOOT" ] && [ -z "$(find "$st/boot.tried" -mmin -1440 2>/dev/null)" ]; then
+        away_boot on                            # what its boot system needs for its Tang servers, once a slot is there
     elif [ -s "$st/away.json" ] && [ ! -e "$st/boot.failed" ] && [ -s "$st/unlock.slot" ] && [ -z "$(find "$st/away.tried" -mmin -5 2>/dev/null)" ] \
             && ! { [ -s "$st/away.slot" ] && [ "$(sha256sum < "$st/away.json" | cut -d' ' -f1)" = "$(cat "$st/away.sum" 2>/dev/null)" ]; } \
             && [ "$(sha256sum < "$st/away.json" | cut -d' ' -f1)" != "$(cat "$st/away.full" 2>/dev/null)" ]; then
@@ -3368,8 +3375,6 @@ if [ "$out" = 200 ]; then
         else
             mv -f "$st/kiwi-clevis.cfg" /etc/default/grub.d/kiwi-clevis.cfg; say "its boot still waits for a network without one: $(tail -n 1 "$err" | cut -c1-120)"
         fi
-    elif [ -s "$st/unlock.slot" ] && [ "$(cat "$st/boot.sum" 2>/dev/null)" != "$AWAY_BOOT" ] && [ -z "$(find "$st/boot.tried" -mmin -1440 2>/dev/null)" ]; then
-        away_boot on                            # what its boot system needs for its Tang servers, once a slot is there
     elif [ -s "$st/agent.want" ] && [ "$(tr -cd '0-9' < "$st/agent.want")" -gt "$VERSION" ] 2>/dev/null; then
         renew "$(tr -cd '0-9' < "$st/agent.want")"
     elif [ -s "$st/disk.key" ] && [ -s "$st/unlock.json" ] && [ ! -s "$st/unlock.slot" ] \
@@ -3739,7 +3744,7 @@ def parse(text):
         elif k in ("box", "os", "os_id", "kernel", "hostname", "route", "updates", "agent", "profile", "unlock", "kind", "place", "clock", "trust", "joined"):
             out[k] = plain(v)[:200]
         # the sums of the Clevis policies its disk is bound to, for home and for away from home; and the one that found no room (agent 76)
-        elif k in ("bound_to", "away_to", "away_full") and re.fullmatch(r"[0-9a-f]{12}", v) or k == "away_boot" and v in ("ready", "next", "image"):
+        elif k in ("bound_to", "away_to", "away_full") and re.fullmatch(r"[0-9a-f]{12}", v) or k == "away_boot" and v in ("ready", "next", "image", "none"):
             out[k] = v
         elif k == "chassis" and v == "laptop":     # (agent 68)
             out[k] = v

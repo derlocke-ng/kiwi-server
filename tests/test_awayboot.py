@@ -160,6 +160,15 @@ class TestTheLoop(unittest.TestCase):
         self.run_loop("phone", until="replied")
         self.assertEqual(set(self.read("asked").split()), {"1"})
 
+    def test_the_busybox_that_came_along_asks_for_the_address(self):
+        self.ask()
+        self.card("enx0", 1, 7)
+        os.symlink("/drivers/cdc_ncm", self.t + "/net/enx0/device/driver")
+        self.w("bin/udhcpc", "#!/bin/sh\nexit 127\n")
+        self.w("files/busybox", '#!/bin/sh\necho "$*" > %s/big; echo "2: enx0 inet 192.168.2.77/24" > %s/address.enx0\n' % (self.t, self.t))
+        self.run_loop("phone", until="big")
+        self.assertEqual(self.read("big").split()[:3], ["udhcpc", "-i", "enx0"])
+
     def test_a_tang_server_at_home_with_a_port_like_the_masters(self):
         """Its port alone made its slot one for away from home, which nobody asks at home: such a PC waited for its password (outside review)."""
         line = '%d: sss \'{"t":1,"pins":{"tang":[%s]}}\'\n'
@@ -347,6 +356,26 @@ class TestTheScripts(unittest.TestCase):
                 r = subprocess.run(["shellcheck", "-S", "warning", "-e", "SC2154", "-s", shell, "-"], input=text, text=True, capture_output=True)
                 self.assertEqual(r.returncode, 0, name + ": " + r.stdout)
 
+    def test_a_busybox_that_asks_for_an_address_comes_along(self):
+        """Ubuntu 24.04's for boot systems cannot, its other one can: there a phone, or a cable that came later, never got one."""
+        with tempfile.TemporaryDirectory() as d:
+            def w(p, text):
+                os.makedirs(os.path.dirname(os.path.join(d, p)), exist_ok=True)
+                with open(os.path.join(d, p), "w") as f:
+                    f.write(text)
+                os.chmod(os.path.join(d, p), 0o755)
+            w("functions", "manual_add_modules() { :; }\ncopy_file() { :; }\ncopy_exec() { echo \"$*\" >> %s/copied; }\ncp() { :; }\n" % d)
+            hook = awayboot.HOOK.replace("/usr/share/initramfs-tools/hook-functions", d + "/functions").replace("/usr/lib/initramfs-tools/bin/busybox", d + "/small").replace("/usr/bin/busybox", d + "/big")
+            for small, big, comes in (("echo ip", "echo udhcpc", True), ("echo ip; echo udhcpc", "echo udhcpc", False), ("echo ip", "echo ip", False), (None, "echo udhcpc", False)):
+                for name, text in (("small", small), ("big", big)):
+                    w(name, "#!/bin/sh\n%s\n" % text)
+                if small is None:
+                    os.remove(d + "/small")             # (Debian: the one busybox there is)
+                w("copied", "")
+                self.assertEqual(subprocess.run(["sh", "-eu", "-c", hook], env=dict(os.environ, DESTDIR=d)).returncode, 0)
+                with open(d + "/copied") as f:
+                    self.assertEqual("%s/big %s/busybox" % (d, awayboot.DIR) in f.read().splitlines(), comes, (small, big))
+
     def test_nothing_is_waited_for_at_the_start(self):
         """The password prompt comes as before: everything in init-premount runs beside it."""
         lines = [x for x in awayboot.PREMOUNT.splitlines() if x and not x.startswith("#")]
@@ -406,6 +435,7 @@ class TestTheAgent(test_agent_away.TestTheDisk):
     def setUp(self):
         super().setUp()
         self.script = self.script.replace("/usr/share/initramfs-tools", self.t + "/share-tools").replace("/usr/lib/dracut", self.t + "/dracut")
+        os.remove(self.t + "/state/boot.sum")
         self.w("bin/update-initramfs", '#!/bin/sh\necho "$*" >> %s/made\n[ ! -e %s/broken ] || { echo "no space" >&2; exit 1; }\n' % (self.t, self.t), 0o755)
 
     def files(self):
@@ -419,8 +449,9 @@ class TestTheAgent(test_agent_away.TestTheDisk):
     def test_debian(self):
         self.debian()
         self.profiled(away=test_agent_away.AWAY)
-        self.assertEqual(self.files(), [])                      # (first the slot, then the boot system with the next report)
+        self.assertEqual(self.files(), [])                      # (the boot system with the next report, and the slot with the one after it)
         self.run_agent()
+        self.assertEqual(self.disk(), {"0": "password", "1": "home"})
         want = sorted("sys" + p[len("/etc"):] for p, _m, _t in awayboot.DEBIAN)
         self.assertEqual((self.files(), self.read("made")), (want, "-u -k all\n"))
         for p, mode, text in awayboot.DEBIAN:
@@ -428,7 +459,7 @@ class TestTheAgent(test_agent_away.TestTheDisk):
             self.assertEqual((oct(os.stat(at).st_mode & 0o777), len(self.read(at[len(self.t) + 1:])) > 0), ("0o%d" % mode, bool(text)), p)
         self.assertEqual(self.facts().get("away_boot"), "next")
         self.run_agent()
-        self.assertEqual(self.read("made"), "-u -k all\n")      # once
+        self.assertEqual((self.read("made"), self.disk()["31"]), ("-u -k all\n", "away"))      # once
         self.profiled()                                         # (Away from home off: at home it needs it as before)
         self.assertEqual((self.disk(), self.files(), self.read("made")), ({"0": "password", "1": "home"}, want, "-u -k all\n"))
         self.profiled(home=None)
@@ -463,7 +494,6 @@ class TestTheAgent(test_agent_away.TestTheDisk):
         self.assertIn("could not be made with the network for its Tang servers: no space", self.read("logged"))
         self.run_agent()
         self.assertEqual(self.read("made").count("\n"), 2)      # (tried again a day later)
-        self.later()
         self.run_agent()
         self.assertEqual(self.disk(), {"0": "password", "1": "home"})
         os.remove(self.t + "/broken")

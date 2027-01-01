@@ -71,7 +71,8 @@ one 2>/dev/null | /usr/libexec/tangd /db'
 # (The container's own limit is above that: nc and these shells would end at it, and the keys in the container's memory with them)
 serve() {
     while :; do
-        setpriv --reuid=tang --regid=tang --clear-groups nc -lk -p 7500 -e /bin/sh -c "ulimit -u 540; $ONE"
+        # (one that ends with an error ended this loop, by set -e, then the container, and the keys in its memory with it)
+        setpriv --reuid=tang --regid=tang --clear-groups nc -lk -p 7500 -e /bin/sh -c "ulimit -u 540; $ONE" || true
         sleep 1
     done 2>&1 | said
 }

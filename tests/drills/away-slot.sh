@@ -40,7 +40,7 @@ printf %s "$home" > "$w/c/home"; printf %s "$away" > "$w/c/away"
 for type in luks2 luks1; do
     echo "== $type"; top=31; [ $type = luks2 ] || top=7
     c "rm -rf disk st said; mkdir st; printf pw > pw; truncate -s 40M disk; cryptsetup luksFormat -q --type $type --pbkdf-force-iterations 1000 \$([ $type = luks1 ] || echo --pbkdf pbkdf2) --key-file pw disk
-       clevis luks bind -y -k pw -d disk sss \"\$(cat home)\" && cp home st/unlock.json && sha256sum < home | cut -d' ' -f1 > st/unlock.sum && echo 1 > st/unlock.slot" 2>/dev/null || { echo "FAIL the disk was not made"; exit 1; }
+       clevis luks bind -y -k pw -d disk sss \"\$(cat home)\" && cp home st/unlock.json && sha256sum < home | cut -d' ' -f1 > st/unlock.sum && echo 1 > st/unlock.slot; echo x > st/boot.sum" 2>/dev/null || { echo "FAIL the disk was not made"; exit 1; }
     list=$((${list:-0} + 1)); t home may $list 1; c 'away "$(cat away)"'; [ "$(lists)" = "1=7501 " ]; check $? "On demand at home, nobody allowed it: no second binding yet"
     list=$((list + 1)); t home may $list 1 quince; c 'away "$(cat away)"'; [ "$(lists)" = "1=7501 $top=7500 " ]; check $? "a second binding, after the one for home ($(lists))"
     shuts $top; check $? "nothing answers for it"
@@ -64,7 +64,7 @@ two() { printf '{"t":1,"pins":{"tang":[%s,%s]}}' "$1" "$2"; }
 hp=$(pin 7501 "$(adv home quince)"); ap=$(pin 7500 "$(adv public quince)")
 two "$hp" "$hp" > "$w/c/home"; two "$ap" "$ap" > "$w/c/away"
 c "rm -rf disk st said; mkdir st; truncate -s 40M disk; cryptsetup luksFormat -q --type luks2 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file pw disk
-   clevis luks bind -y -k pw -d disk sss \"\$(cat home)\" && cp home st/unlock.json && sha256sum < home | cut -d' ' -f1 > st/unlock.sum && echo 1 > st/unlock.slot" 2>/dev/null
+   clevis luks bind -y -k pw -d disk sss \"\$(cat home)\" && cp home st/unlock.json && sha256sum < home | cut -d' ' -f1 > st/unlock.sum && echo 1 > st/unlock.slot; echo x > st/boot.sum" 2>/dev/null
 c 'away "$(cat away)"'; echo "two Tang servers at home, two masters: $(lists), $(used) of 12288 bytes"; [ "$(lists | wc -w)" = 2 ]; check $? "both have room"
 t home new quince; hp=$(pin 7501 "$(adv home quince)"); two "$hp" "$hp" > "$w/c/home2"
 c 'unlocked "$(cat home2)"; away "$(cat away)"'; t home done quince; h=$(cat "$w/c/st/unlock.slot")

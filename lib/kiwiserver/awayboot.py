@@ -100,7 +100,8 @@ at_home() {     # does a Tang server for home answer from here? Asked again afte
     home[next]=$(($(up) + (home[no] && $(up) - first < 60 ? 5 : 30))); return "${home[no]}"
 }
 address() {     # CARD: one by DHCP, with its way out and DNS (@DIR@/dhcp)
-    udhcpc -i "$1" -n -q -t 3 -T 1 -s @DIR@/dhcp >/dev/null 2>&1 && say "$1 has an address"
+    local c=udhcpc; [ ! -x @DIR@/busybox ] || c="@DIR@/busybox udhcpc"
+    $c -i "$1" -n -q -t 3 -T 1 -s @DIR@/dhcp >/dev/null 2>&1 && say "$1 has an address"
 }
 has_address() {
     [ -n "$(ip -4 -o addr show "$@" scope global 2>/dev/null)" ] || [ -n "$(ip -6 -o addr show "$@" scope global 2>/dev/null)" ]
@@ -193,6 +194,9 @@ case ${1:-} in prereqs) echo clevis; exit 0 ;; esac
 manual_add_modules xhci-pci ehci-pci @DRIVERS@      # MODULES=dep leaves them out, the USB controller too
 for f in bash timeout unshare curl; do copy_exec "/usr/bin/$f"; done
 for f in loop dhcp card; do copy_file script "@DIR@/$f"; done
+# Ubuntu 24.04's busybox for boot systems has no udhcpc, its other one has (looked at in its image, 1 Jan 2027): the loop takes that one
+b=/usr/lib/initramfs-tools/bin/busybox
+if [ -x $b ] && ! $b --list | grep -qx udhcpc && /usr/bin/busybox --list 2>/dev/null | grep -qx udhcpc; then copy_exec /usr/bin/busybox @DIR@/busybox; fi
 mkdir -p "$DESTDIR/usr/lib/udev/rules.d"; cp -p "@DIR@/91-kiwi-away.rules" "$DESTDIR/usr/lib/udev/rules.d/"
 '''.replace("@DRIVERS@", " ".join(DRIVERS)).replace("@DIR@", DIR)
 
@@ -316,19 +320,24 @@ away_files_gone() {
 }
 away_boot() {   # on|off: the part of the boot system that brings the network for its Tang servers and asks away from home (awayboot.py), from the next start on
     local make dev
-    if [ "$1" = off ] && [ ! -e "$st/boot.sum" ] && [ ! -e "$st/boot.failed" ]; then return 0; fi
+    if [ "$1" = off ] && [ ! -e "$st/boot.sum" ] && [ ! -e "$st/boot.failed" ]; then rm -f "$st/boot.none"; return 0; fi
     [ "$1" = off ] || : > "$st/boot.tried"
     # (an OS image, as Bluefin's, keeps the boot system it came with, and its disk gets no slot for away from home: away())
     if command -v rpm-ostree >/dev/null 2>&1; then [ "$1" != off ]; return
     elif [ -e /usr/share/initramfs-tools/hook-functions ] && command -v update-initramfs >/dev/null 2>&1; then make="update-initramfs -u -k all"
     elif [ -d /usr/lib/dracut/modules.d ] && command -v dracut >/dev/null 2>&1 && command -v nmcli >/dev/null 2>&1; then make="dracut -f --regenerate-all"
-    else [ "$1" != off ]; return; fi
+    else        # (no part for a boot system of another kind: its disk gets no slot for away from home either, and it is said as for an OS image)
+        [ "$1" != off ] || return 1
+        : > "$st/boot.none"; dev=$(luks)
+        [ -z "$dev" ] || away_gone "$dev" || say "The disk still has its binding for away from home."
+        return 0
+    fi
     if [ "$1" = off ]; then
         away_files_gone && $make >/dev/null 2>"$err" || { say "The boot update failed ($(tail -n 1 "$err" | cut -c1-90))."; return 1; }
-        rm -f "$st/boot.sum" "$st/boot.tried" "$st/boot.failed"; return
+        rm -f "$st/boot.sum" "$st/boot.tried" "$st/boot.failed" "$st/boot.none"; return
     fi
     if { if [ "${make%% *}" = dracut ]; then away_fedora; else away_debian; fi; } && $make >/dev/null 2>"$err"; then
-        echo "$AWAY_BOOT" > "$st/boot.sum"; rm -f "$st/boot.tried" "$st/boot.failed"; say "its boot system brings the network for its Tang servers from its next start"
+        echo "$AWAY_BOOT" > "$st/boot.sum"; rm -f "$st/boot.tried" "$st/boot.failed" "$st/boot.none"; say "its boot system brings the network for its Tang servers from its next start"
     else        # (never a boot system with half of it)
         say "its boot system could not be made with the network for its Tang servers: $(tail -n 1 "$err" | cut -c1-120)"
         : > "$st/boot.failed"

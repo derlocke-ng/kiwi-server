@@ -776,8 +776,8 @@ relay_gate() {  # the addresses first, then the chain anew in one step; a load t
 # a line. kiwi-server takes a port out when somebody switches it off, and it closes here within 5 s, before any apply. Without the file, or
 # with a line that is no port of these, nothing opens
 public_file=/etc/wireguard/public.ports
-public_rules() {
-    [ -r "$public_file" ] || return 0
+public_read() { cat "$public_file" 2>/dev/null || true; }
+public_rules() {        # the lines of that file on stdin
     while read -r port rest || [ -n "$port" ]; do
         case $port:$rest in
 {% for port, dest in unlock_public.items() %}
@@ -788,7 +788,7 @@ public_rules() {
         echo part public-limit
         echo "filter -A KIWI_PUBLIC $to {{ public_limit }} -j ACCEPT"
         echo part
-    done < "$public_file"
+    done
 }
 public_notice() {
     # Keep the latest group and link status when this worker changes only the public gate.
@@ -798,8 +798,9 @@ public_notice() {
     flags="$flags${1:+${flags:+ }$1}"
     [ "$flags" = "$details" ] || state open "$flags"
 }
-public_load() {
-    if { public_rules && echo whole; } | load filter KIWI_PUBLIC; then
+public_load() {         # what it loaded is in public_text: the file may have changed while this waited for the lock
+    public_text=$(public_read)
+    if { printf '%s\n' "$public_text" | public_rules && echo whole; } | load filter KIWI_PUBLIC; then
         [ -z "${public_shut:-}" ] || public_notice ''
         return 0
     fi
@@ -808,16 +809,18 @@ public_load() {
     return 1
 }
 public_retry() { # a rate limit that the kernel refused at the start: tried again in the chain itself, which stays empty until it stands
+    text=$(public_read)
+    [ -n "$(printf '%s\n' "$text" | public_rules)" ] || return 1      # (no port is open: nothing would try it)
     old=$left left=$(but public-limit)
-    if { public_rules && echo whole; } | load filter KIWI_PUBLIC; then echo "$start" > /run/kiwi-public; return 0; fi
+    if { printf '%s\n' "$text" | public_rules && echo whole; } | load filter KIWI_PUBLIC; then echo "$start" > /run/kiwi-public; return 0; fi
     "$ipt" -w 5 -F KIWI_PUBLIC; left=$old; return 1
 }
 public_gate() { # the chain anew in one step when the file changed; a load that is refused closes it until the next look
     # (the watch's public_retry worked: this copy of the script knows it now too)
     if is_left public-limit && [ "$(cat /run/kiwi-public 2>/dev/null)" = "$start" ]; then left=$(but public-limit) public_have=''; fi
-    now=$(sha256sum 2>/dev/null < "$public_file") || now=missing
-    [ "$now" != "${public_have:-}" ] || return 0
-    if locked public_load; then public_have=$now public_shut=''
+    now=$(public_read)
+    [ "=$now" != "${public_have:-}" ] || return 0        # (=: an empty file is known too)
+    if locked public_load; then public_have="=$public_text" public_shut=''
     else
         public_have=''
         if current && [ -z "${public_shut:-}" ]; then
@@ -1269,7 +1272,7 @@ fi
 own_ways
 
 all_rules() {
-    guards && {{ 'masters_rules && ' if other_master }}{{ 'fed_rules && share_rules && ' if federation }}own_rules && minimum && group_rules{{ ' && relay_rules' if unlock_relay or local_rings }}{{ ' && public_rules' if unlock_public }} && echo whole
+    guards && {{ 'masters_rules && ' if other_master }}{{ 'fed_rules && share_rules && ' if federation }}own_rules && minimum && group_rules{{ ' && relay_rules' if unlock_relay or local_rings }}{{ ' && public_read | public_rules' if unlock_public }} && echo whole
 }
 nat() { put nat KIWI_PREROUTING KIWI_OUTPUT KIWI_POSTROUTING; }
 marks() { put mangle KIWI_PREROUTING KIWI_FORWARD KIWI_OUTPUT && marked=1; }

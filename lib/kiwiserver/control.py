@@ -7493,7 +7493,7 @@ class Control:
             from . import away, clientagent
             for r in clientagent.rows(self.reports_dir, list(hosts), now=self.clock()) if at != "off" else ():
                 if away.on_image(r.get("facts")):
-                    raise KiwiError("%s: %s" % (r["name"], away.IMAGE))
+                    raise KiwiError("%s: %s" % (r["name"], away.no_part(r.get("facts"))))
             return list(self.kiwi) + ["unlock", self.fleet_path] + list(hosts) + ["--away", at]
         if action == "unlock-pause":
             if at not in ("on", "off") or hosts:
@@ -13524,12 +13524,19 @@ class Control:
                     confirmed = now - seen.setdefault(name, now) >= self.PC_BIND_AGAIN
                     if confirmed:
                         seen[name] = now
-                elif name not in new or confirmed:
+                elif confirmed:             # (at once, and after one that failed, its Tang server away, every ten minutes)
                     seen.pop(name, None)
+                    confirmed = now - seen.get(name + "/done", -1e12) >= self.PC_BIND_AGAIN
+                    if confirmed:
+                        seen[name + "/done"] = now
+                elif name not in new:
+                    seen.pop(name, None)
+                    seen.pop(name + "/done", None)
                 argv = ["rotate", self.fleet_path, "tang", name, "--bound"] if confirmed else \
                     ["unlock", self.fleet_path, name, "--lend", "--over"] if lent else None
             else:
-                want += more
+                # (the three are for one network: away from home it reaches none of its Tang servers, and used them up there)
+                want += "%s %s" % (more, facts.get("place") or "")
                 was, at, times = tried.get(name) or (want, -1e12, 0)
                 if was != want:
                     at, times = -1e12, 0
@@ -14429,7 +14436,7 @@ class Control:
                     row["away"] = dict(aways[row["name"]], bound="away_to" in row["facts"], full="away_full" in row["facts"],
                                        start=row["facts"].get("away_boot") == "next")        # (start: from its next start on)
                     if away.on_image(row["facts"]) and not row["away"]["why"]:
-                        row["away"].update(why=away.IMAGE, acts="off")
+                        row["away"].update(why=away.no_part(row["facts"]), acts="off")
                 if row["name"] in renewed:
                     row["tang_wait"] = renewed[row["name"]]
                 if row["name"] in waits:

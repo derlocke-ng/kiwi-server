@@ -150,6 +150,22 @@ def _tang_destination(value):
     return host, _port_number(port) if host else None
 
 
+PUBLIC_PORTS = {"tang": ("public",), "vpn-server": ("unlock_public", "unlock_public_closed")}
+
+
+def _plain_ports(value):
+    """The ports of a setting as the numbers that its checks read: iptables takes 07590 for an octal one, and refuses it. What is no port stays,
+    for those checks."""
+    def plain(text):
+        host, colon, port = str(text).rpartition(":")
+        n = _port_number(port)
+        return text if n is None else host + colon + str(n)
+    if isinstance(value, dict):
+        out = {(plain(k) if re.fullmatch("[0-9]+", str(k)) else k): plain(v) for k, v in value.items()}
+        return out if len(out) == len(value) else value
+    return [plain(x) for x in value] if isinstance(value, list) else value
+
+
 def _dnat_rule(rule):
     """port[-port][/protocol]:IPv4 address[:port], as post-rules.txt gives it to iptables."""
     m = re.fullmatch(r"([0-9]{1,5})(?:-([0-9]{1,5}))?(?:/(?:tcp|udp))?:([0-9.]+)(?::([0-9]{1,5}))?", str(rule))
@@ -565,6 +581,7 @@ def _jinja():
     env.tests["whole"] = lambda value, pattern: isinstance(value, str) and re.fullmatch(pattern, value) is not None
     # `net is holding(address)`: an address or a range (10.8.0.0/16) that holds this address; anything else is not
     env.tests["holding"] = _holding
+    env.tests["inside"] = lambda address, net: _holding(net, address)
     env.tests["vpn_members"] = lambda names, groups: (isinstance(names, list) and all(isinstance(n, str) and n in (groups or {}) for n in names)
                                                       and len(set(names)) == len(names))
     env.tests["overlapping"] = lambda a, b: _ipv4(a) and _ipv4(b) and _network(a).overlaps(_network(b))
@@ -1303,6 +1320,8 @@ class Renderer:
         for s in mod.settings:
             ctx.setdefault(s.key, s.default)
         ctx.update(_lower_keys(spec.module_config.get(name) or {}))
+        for key in PUBLIC_PORTS.get(name, ()):
+            ctx[key] = _plain_ports(ctx.get(key))
         if name == "tang":
             # Only a fleet supplies the empty machine list for a stopped ring.
             ctx["stopped_profile"] = READY if spec.secrets is None or isinstance(spec.secrets, Secrets) else ""

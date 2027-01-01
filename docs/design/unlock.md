@@ -484,7 +484,7 @@ papaya      Unlocks lychee, quince and laptop                    [on] ⌄
   only the public part: *Away from home*.
 - **The masters** (`vpn-server.unlock_public`) forward one port for all laptops, from any address, with a limit for each address by itself. Each
   master with a tunnel of its own to that machine does. The forward of the machines (`KIWI_RELAY`) stays as it is.
-- **Off, removed, stolen:** the key is gone from the public part at once. If that machine cannot be told, the masters close the port
+- **Off, removed, stolen:** the key is gone from the public part at once, and the minutes of an Unlock disk with it. If that machine cannot be told, the masters close the port
   within 5 seconds (`public.ports`, over SSH, no restart) until it has confirmed. An apply does not open it before. The control node tries again
   every five minutes (`Control.away_tick`).
 - After a restart the public part answers nobody until the control node has told it whom. The home's part may go by its own list
@@ -496,6 +496,10 @@ papaya      Unlocks lychee, quince and laptop                    [on] ⌄
   A new binding for home may take the room of the one for away, once a key of the disk is proven and only when that is enough.
 - **A power cut while the binding for away is replaced:** Kiwi Agent notes the new slot and its Tang servers before it binds. At its next run it removes the
   new one, or keeps it when the old one is gone already. It removes no binding that names other Tang servers.
+- **The boot system's part comes first, the slot after it.** With the slot alone, a start at home would ask for both in turn. A computer whose boot
+  system gets no such part (neither initramfs-tools nor dracut with NetworkManager) gets no slot: *Not with its boot system*.
+- **Its token has the number of its slot** (LUKS2). Debian's boot system asks in the order of the tokens, and after a new key for home the one for
+  away from home was asked first (lab, Debian 13, 1 January 2027).
 - **The binding goes only when somebody switched it off.** When the settings of a machine cannot be read, the control node does not know whether
   a Tang server is publicly available, and the disk stays as it is.
 - **In its boot system** (`awayboot.py`) a loop runs beside Clevis's own while the password is asked for. It tries only the slot for away, and nothing while a

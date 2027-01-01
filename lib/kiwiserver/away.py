@@ -10,6 +10,8 @@
 have. The master holds no key. It passes the port on, and closes it when a key there should be gone and its Tang server cannot be told."""
 import ipaddress
 import json
+import os
+import re
 import shlex
 
 from . import remote, tangkeys, util
@@ -23,6 +25,7 @@ PORTS = "secrets/tang_ports.json"       # {MASTER: [the public ports it was told
 FIRST = 7590                            # the port of a public part on its own machine; tangkeys.PEER_PORT is the next one
 SAID = "Away from home"
 IMAGE = "Not with its OS image: LUKS password there"
+NO_PART = "Not with its boot system: LUKS password there"
 
 
 def part(ring):
@@ -59,10 +62,15 @@ def port_of(name):
 
 
 def on_image(facts):
-    """Does this computer run an OS image whose boot system came without Kiwi Agent's part (awayboot.py)? Clevis asks for both slots in turn
-    there and has no network at its first question: at home the public port opened the disk, or a master that is silent holds it up. So its
-    disk gets no slot for away from home, and Away from home cannot be chosen."""
-    return (facts or {}).get("away_boot") == "image"
+    """Does this computer run an OS image whose boot system came without Kiwi Agent's part (awayboot.py), or one that Kiwi Agent makes no part
+    for (`none`)? Clevis asks for both slots in turn there and has no network at its first question: at home the public port opened the disk, or
+    a master that is silent holds it up. So its disk gets no slot for away from home, and Away from home cannot be chosen."""
+    return (facts or {}).get("away_boot") in ("image", "none")
+
+
+def no_part(facts):
+    """That as a person reads it."""
+    return NO_PART if (facts or {}).get("away_boot") == "none" else IMAGE
 
 
 # ---- a laptop's setting ------------------------------------------------------------------------
@@ -174,6 +182,17 @@ def everywhere(address):
     return not any(ip in net for net in masters.LANS)
 
 
+def _second(fleet, server, master):
+    """Has this machine its tunnel to the second master: the mesh app, and the WireGuard config that master issued for it? An apply gives it
+    that one (cli.mesh_settings). Asked of the fleet, so that a switch, a laptop's policy and the ports are the same outside an apply."""
+    from . import cli
+    raw = server.role_settings_raw or {}
+    if raw.get("vpn") is False or "mesh" not in (server.modules or []):
+        return False
+    own = raw["mesh"].get("config_b") if isinstance(raw.get("mesh"), dict) else None
+    return os.path.isfile(fleet.resolve_path(str(own or "secrets/%s.conf" % cli.conf_stem(fleet, master, server.hostname))))
+
+
 def ways(fleet, server):
     """[(master, its public address)] of the masters that can pass a port on to this machine, by a tunnel of their own: the first master where it
     is on the VPN, another one in use where it has its second tunnel (mesh). Not a standby master: its address answers nothing yet."""
@@ -184,7 +203,7 @@ def ways(fleet, server):
         address = vs.get("wg_host") if isinstance(vs, dict) else None
         if m is server or m.standby_of or "vpn-server" not in (m.modules or ["vpn-server"]) or not address or not everywhere(address):
             continue
-        if i == 0 and masters.on_vpn(server) or i and "mesh" in (server.modules or []) and (getattr(server, "module_files", None) or {}).get("mesh/config_b"):
+        if i == 0 and masters.on_vpn(server) or i == 1 and _second(fleet, server, m):
             out.append((m, str(address)))
     return out
 
@@ -273,7 +292,7 @@ PORTS_SH = """set -eu
 [ -f /etc/kiwi-server/stack.env ] && . /etc/kiwi-server/stack.env
 f=${STACK_DIR:-/home/user/docker}/${STACK_PREFIX:-km}-vpn-server/public.ports
 [ -f "$f" ] || exit 0
-for p in "$@"; do echo "$p"; done > "$f"
+umask 022; for p in "$@"; do echo "$p"; done > "$f.new"; sync "$f.new"; mv -f "$f.new" "$f"       # (the VPN server reads it every two seconds)
 """
 
 
@@ -349,11 +368,16 @@ def switch(fleet, servers, ring, on, roles=None, ms=None, note=lambda: None):
         fresh.preview_secrets()
         names.assign(fresh, ms)
         roles = roles or rolesmod.discover()
+
+        def resolve(h):
+            if h.role not in roles:
+                raise KiwiError("%s: unknown role %s" % (h.name, h.role))
+            rolesmod.resolve_settings(roles[h.role], h, ms)
         errors = cli.check(fresh, roles, ms, fresh.hosts.values(), strict=False)
     if errors:
         raise KiwiError(errors[0])
     if on:
-        check_ports(fresh, unlock.ring_servers(fresh, lambda h: rolesmod.resolve_settings(roles[h.role], h, ms)))
+        check_ports(fresh, unlock.ring_servers(fresh, resolve))
     note()
     util.write_text(fleet.path, text, 0o600)
     server.module_settings.setdefault("tang", {})["public"] = now
@@ -372,8 +396,10 @@ def _closed(fleet, servers, ring):
 
 
 def silence(fleet, server, name):
-    """A public part that is switched off answers nobody any more, until its container is gone."""
+    """A public part that is switched off answers nobody any more, until its container is gone. The minutes of Unlock disk end too: no list does that."""
     tangkeys.ask(server, name, "may", [], number=tangkeys.numbered(fleet, server, name, []))
+    if tangkeys.clients(fleet):
+        tangkeys.ask(server, name, "close", sorted(tangkeys.clients(fleet)))
 
 
 def set_away(fleet, servers, names, value, by=""):
@@ -382,7 +408,7 @@ def set_away(fleet, servers, names, value, by=""):
     {(Tang server or "ports", machine): why it was not told}."""
     from . import config, fleettext
     import yaml
-    hours = int(value) if str(value).isdigit() else 0
+    hours = int(value) if re.fullmatch("[0-9]{1,2}", str(value)) else 0
     if not hours and value not in dict(VALUES) or hours > 24:
         raise KiwiError("Away from home: off, on-demand, automatic, or for how many hours: 1 to 24")
     have = tangkeys.clients(fleet)

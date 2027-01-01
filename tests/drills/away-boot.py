@@ -116,10 +116,10 @@ elif [ "$1" = home ]; then
     in_there 'away_boot on; cat /root/said; cat $st/boot.sum'
 elif [ "$1" = image ]; then     # (as phoenix-desktop makes its boot system: the same dracut lines, without ostree's module; both slots, nothing of Kiwi Agent in it)
     printf 'add_dracutmodules+=" clevis clevis-pin-tang clevis-pin-sss "\nomit_dracutmodules+=" nfs cifs nvmf "\n' > /mnt/r/etc/dracut.conf.d/90-image.conf
-    in_there 'cp /root/pw $st/disk.key; away "$(cat /root/away.json)"; rm $st/disk.key; cat /root/said; cat $st/away.slot'
+    in_there 'cp /root/pw $st/disk.key; echo none > $st/boot.sum; away "$(cat /root/away.json)"; rm $st/disk.key $st/boot.sum; cat /root/said; cat $st/away.slot'        # (the agent gives it none any more)
     chroot /mnt/r dracut -f --no-hostonly --reproducible --kver "$K" "/boot/initramfs-$K.img" > /root/image.log 2>&1 || { tail -n 20 /root/image.log; exit 1; }
 else
-    in_there 'cp /root/pw $st/disk.key; away "$(cat /root/away.json)"; rm $st/disk.key; away_boot on; cat /root/said; cat $st/away.slot $st/boot.sum'
+    in_there 'cp /root/pw $st/disk.key; away_boot on; away "$(cat /root/away.json)"; rm $st/disk.key; cat /root/said; cat $st/away.slot $st/boot.sum'
 fi
 in_there "clevis luks list -d $L"
 i=/mnt/r/boot/initrd.img-$K; [ -e "$i" ] || i=/mnt/r/boot/initramfs-$K.img; v=/mnt/r/boot/vmlinuz-$K; [ -e "$v" ] || v=/usr/lib/modules/$K/vmlinuz

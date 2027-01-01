@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import desktop_keys
 import fake_token
 import test_clients
-from kiwiserver import away, cli, clientagent, control, luks
+from kiwiserver import away, awayboot, cli, clientagent, control, luks
 from kiwiserver.util import KiwiError
 from test_unlock_away import PORT, Base as Network
 
@@ -39,6 +39,8 @@ disk = json.load(open(at + "/slots"))
 size = int(open(at + "/size").read()) if there("size") else 3
 opt = lambda k: a[a.index(k) + 1] if k in a else None
 def keep(): json.dump(disk, open(at + "/slots", "w"))
+ids = json.load(open(at + "/ids")) if there("ids") else {}         # (the number of a slot's token, where it is not the slot's)
+ids = {n: int(ids.get(n, n)) for n in disk if disk[n][1]}
 def cut(what):       # (a power cut right after it)
     if there("cut." + what): os.remove(at + "/cut." + what); os.kill(os.getppid(), 9)
 if a[0] == "encrypt":
@@ -59,7 +61,8 @@ elif a[0] == "luks" and a[1] == "pass":
 elif a[0] == "luks" and a[1] == "bind":
     if there("refuses") or sys.stdin.read() not in [k for k, _c in disk.values()]: sys.exit("no key available")
     n = opt("-s") or str(next(i for i in range(32) if str(i) not in disk))
-    if n in disk: sys.exit("slot in use")
+    if n in disk or opt("-t") and int(opt("-t")) in ids.values(): sys.exit("slot in use")
+    ids[n] = int(opt("-t") or next(i for i in range(32) if i not in ids.values())); json.dump(ids, open(at + "/ids", "w"))
     disk[n] = ["key-%%s-%%d" %% (n, len(open(at + "/bound").readlines()) if there("bound") else 0), json.loads(a[-1])]
     open(at + "/bound", "a").write(n + "\n"); keep(); cut("bind")
 elif a[0] == "luks" and a[1] == "unbind":
@@ -74,7 +77,7 @@ elif a[0] == "luksDump":
     else:
         if there("broken.dump"): os.remove(at + "/broken.dump"); print("Version: 2"); sys.exit(1)
         print("Version: 2\nMetadata area: 16384 [bytes]\nKeyslots:\n" + "".join("  %%s: luks2\n\tKey: 512 bits\n" %% n for n in sorted(disk, key=int)) + "Tokens:\n" +
-              "".join("  %%s: clevis\n\tKeyslot:    %%s\n" %% (n, n) for n in sorted(disk, key=int) if disk[n][1]) + "Digests:")
+              "".join("  %%s: clevis\n\tKeyslot:    %%s\n" %% (i, n) for i, n in sorted((i, n) for n, i in ids.items())) + "Digests:")
 elif a[0] == "luksUUID":
     print("abcd-1234")
 elif a[0] == "open":
@@ -101,6 +104,7 @@ class TestTheDisk(Agent):
         self.w("state/unlock.json", self.text(HOME))
         self.w("state/unlock.slot", "1\n")
         self.w("state/unlock.sum", hashlib.sha256(self.text(HOME).encode()).hexdigest() + "\n")
+        self.w("state/boot.sum", awayboot.SUM + "\n")                # (its boot system has its part)
 
     def text(self, policy):
         return json.dumps(policy, sort_keys=True, separators=(",", ":"))
@@ -169,8 +173,37 @@ class TestTheDisk(Agent):
         self.profiled(away=AWAY)
         self.profiled(home=HOME_2, away=AWAY_2)
         self.assertEqual(self.disk(), {"0": "password", "2": "home-new", "30": "away-new"})
+        self.assertLess(*self.tokens("2", "30"))
         self.profiled(home=HOME, away=AWAY)
         self.assertEqual(self.disk(), {"0": "password", "1": "home", "31": "away"})        # home's before it every time
+        self.assertLess(*self.tokens("1", "31"))
+
+    def tokens(self, *slots):
+        """Debian's boot system asks for the slots in the order of their tokens: home's first."""
+        ids = json.loads(self.read("ids"))
+        return [int(ids.get(s, s)) for s in slots]
+
+    def test_no_slot_before_its_boot_system_has_the_part(self):
+        """A restart between the two asked for both slots in turn, at home too (outside review)."""
+        os.remove(self.t + "/state/boot.sum")
+        self.profiled(away=AWAY)
+        self.assertEqual((self.disk(), self.read("state/away.rollback")), ({"0": "password", "1": "home"}, ""))
+        self.w("state/boot.sum", awayboot.SUM + "\n")
+        self.run_agent()                                                                   # (at once then, not after five minutes)
+        self.assertEqual(self.disk()["31"], "away")
+
+    def test_a_boot_system_that_gets_no_part(self):
+        """Neither initramfs-tools nor dracut with NetworkManager: it was bound all the same, and nothing was said."""
+        os.remove(self.t + "/state/boot.sum")
+        self.script = self.script.replace("/usr/share/initramfs-tools", self.t + "/none").replace("/usr/lib/dracut", self.t + "/none")
+        self.profiled(away=AWAY)
+        for _ in range(3):
+            self.run_agent()
+        self.assertEqual((self.disk(), self.facts().get("away_boot")), ({"0": "password", "1": "home"}, "none"))
+        self.assertEqual(self.read("logged").count("its boot system does not unlock it away from home: the LUKS password does"), 1)
+        self.assertEqual((away.on_image(self.facts()), away.no_part(self.facts())), (True, "Not with its boot system: LUKS password there"))
+        self.profiled()
+        self.assertIsNone(self.facts().get("away_to"))
 
     def test_off_takes_it_off_the_disk_and_leaves_home(self):
         self.profiled(away=AWAY)
@@ -295,6 +328,7 @@ class TestTheDisk(Agent):
     def test_an_os_image_without_the_part_gets_no_slot(self):
         """Clevis there asks for both slots in turn, the first time before there is a network: at home the public port opened the disk (lab)."""
         self.w("bin/rpm-ostree", "#!/bin/sh\nexit 0\n", 0o755)
+        os.remove(self.t + "/state/boot.sum")
         self.profiled(away=AWAY)
         self.assertEqual((self.disk(), self.facts().get("away_boot"), self.read("bound")), ({"0": "password", "1": "home"}, "image", ""))
         self.later()
@@ -465,7 +499,9 @@ class TestTheDisk(Agent):
         os.makedirs(self.t + "/share-tools")
         self.w("share-tools/hook-functions", "")
         self.w("bin/update-initramfs", '#!/bin/sh\necho "$*" >> %s/made\n[ ! -e %s/broken ] || { echo "no space" >&2; exit 1; }\n' % (self.t, self.t), 0o755)
+        os.remove(self.t + "/state/boot.sum")
         self.profiled(away=AWAY)
+        self.run_agent()
         self.run_agent()
         self.assertTrue(self.read("state/boot.sum"))
         self.assertTrue(self.read("sys/initramfs-tools/hooks/kiwi-away"))

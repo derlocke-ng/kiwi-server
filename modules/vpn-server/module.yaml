@@ -96,6 +96,8 @@ validate:
       unlock_public and (unlock_public | map('port_number') | select('none') | list or
       unlock_public.values() | map('tang_destination') | selectattr(1, 'none') | list)
     error: "Choose ports from 1 to 65535 for both ends of each vpn-server.unlock_public forward."
+  - when: "unlock_public and unlock_public.values() | map('tang_destination') | rejectattr(0, 'inside', mesh_subnet) | list"
+    error: "Each vpn-server.unlock_public destination is a VPN address of this network ({{ mesh_subnet }})."
   - when: "unlock_public and unlock_public.values() | map('tang_destination') | select('in', unlock_relay.values() | map('tang_destination') | list) | list"
     error: "Machines' Tang keys are never public. Use the tang.public destination for vpn-server.unlock_public."
   - when: "unlock_public and unlock_public | map('port_number') | select('in', ((unlock_relay | list) + (local_rings.values() | list)) | map('port_number') | list) | list"

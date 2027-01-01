@@ -393,6 +393,35 @@ class TestOnTheControlNode(FormsBase):
                     self.c.pc_bind_tick(now=now)
             self.assertEqual(ran, [["tang", "dev-1", "--bound"]] * asked, facts)
 
+    def asked_for(self, f, row, argv_rc=0, reports=(), policy=b'{"t":1}'):
+        """What the control node starts for these reports: [(the time, place)]."""
+        import base64
+        import subprocess
+        ran = []
+        run = lambda argv, **k: ran.append(argv[len(self.c.kiwi) + 2:]) or subprocess.CompletedProcess(argv, argv_rc, "", "no answer")     # noqa: E731
+        with mock.patch.object(self.c, "clients", lambda: [row]), mock.patch.object(self.c, "_client_profile", lambda n: (b"unlock " + base64.b64encode(policy) + b"\n", "x")), \
+                mock.patch("kiwiserver.control.subprocess.run", run), mock.patch.object(self.c, "_sync_store", lambda: None), mock.patch.object(util, "warn"):
+            for now, place in reports:
+                row["seen"], row["facts"]["place"] = now - 10, place
+                self.c.pc_bind_tick(now=now)
+        return ran
+
+    def test_a_key_before_that_cannot_go_now_is_not_asked_for_every_minute(self):
+        """Its Tang server is away: the same command ran with every report, up to three minutes each."""
+        import hashlib
+        self.log_in()
+        f, home = self.network(), hashlib.sha256(b'{"t":1}').hexdigest()[:12]
+        tangkeys.note_renewed(f, "dev-1", [home, ""])
+        row = {"name": "dev-1", "state": "on", "facts": {"bound_to": home}}
+        self.assertEqual(self.asked_for(f, row, 1, [(now, "here") for now in range(1000, 2260, 60)]), [["tang", "dev-1", "--bound"]] * 3)
+
+    def test_away_from_home_its_three_tries_are_not_used_up_for_home(self):
+        self.log_in()
+        f = self.network()
+        row = {"name": "dev-1", "state": "on", "facts": {"bound_to": "0123456789ab"}}
+        self.assertEqual(len(self.asked_for(f, row, 0, [(now, "hotel") for now in range(1000, 9000, 60)])), 3)
+        self.assertEqual(len(self.asked_for(f, row, 0, [(now, "home") for now in range(9000, 17000, 60)])), 3)
+
     def test_a_rotation_that_was_cut_off_goes_on(self):
         """One Tang server had its new key, the other not yet, and the note was gone: the key before answered there for good (outside review)."""
         import base64

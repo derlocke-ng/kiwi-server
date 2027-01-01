@@ -199,10 +199,31 @@ class TestTheSwitch(Base):
         self.assertEqual((self.ran, away.told(f)), ([("sorbet", [PORT])], {"sorbet": [PORT]}))
         del self.ran[:]
         self.assertEqual(away.switch(f, s, "infra", False), (["papaya", "sorbet"], {}))
-        self.assertEqual((self.ran, self.asked), ([("sorbet", [])], [("infra-public", "may", [])]))
+        # (Unlock disk of just before: no list ends its minutes)
+        self.assertEqual((self.ran, self.asked), ([("sorbet", [])], [("infra-public", "may", []), ("infra-public", "close", sorted(self.LAPTOPS))]))
         f = config.Fleet.load(f.path)
         self.assertEqual(f.raw["hosts"]["papaya"]["node"]["tang"], {"rings": {"infra": "7500"}})
         self.assertEqual(away.setting(f.raw["clients"]["dev-1"]), "on-demand")          # (their setting stays for the next time)
+
+    def test_the_second_master_is_there_without_an_apply(self):
+        """Only the renderer told of its tunnel: a switch and a laptop's policy knew the first master alone, and the second one's port stayed open."""
+        f = self.public()
+        raw = f.raw
+        raw["hosts"]["tart"] = {"role": "master", "network": {"dhcp": True}, "disk": "/dev/sda",
+                                "master": dict(self.master(), **{"mesh_subnet": "10.9.0.0/16", "vpn-server": {"wg_host": "vpn2.example.org"}})}
+        raw["hosts"]["papaya"]["node"]["modules"] = sorted(set(raw["hosts"]["papaya"]["node"]["modules"]) | {"mesh"})
+        f = self.fleet(raw)
+        both = lambda: [(m.name, a) for m, a in away.ways(f, self.servers(f)["infra"][0])]      # noqa: E731
+        self.assertEqual(both(), [("sorbet", "vpn.example.org")])                               # (that master issued nothing for it yet)
+        t.write(os.path.join(self.tmp, "secrets", f.hosts["papaya"].hostname + "@tart.conf"), "[Interface]\nAddress = 10.8.0.30/32\n")
+        self.assertEqual(both(), [("sorbet", "vpn.example.org"), ("tart", "vpn2.example.org")])
+        self.assertEqual(away.ports(f, self.servers(f)), {"sorbet": [PORT], "tart": [PORT]})
+        got = away.policy(f, self.servers(f), "dev-1", f.raw["clients"]["dev-1"], lambda *_a: "{}")
+        self.assertEqual([p["url"] for p in got["pins"]["tang"]], ["http://vpn.example.org:%s" % PORT, "http://vpn2.example.org:%s" % PORT])
+        away.tell_ports(f, self.servers(f))
+        del self.ran[:]
+        need, _failed = away.switch(f, self.servers(f), "infra", False)
+        self.assertEqual((need, sorted(self.ran)), (["papaya", "sorbet", "tart"], [("sorbet", []), ("tart", [])]))
 
     def test_a_master_that_cannot_be_told_is_told_later(self):
         f = self.public()
@@ -321,6 +342,9 @@ class TestALaptopsSetting(Base):
         away.set_away(config.Fleet.load(f.path), s, ["dev-book"], "automatic")
         self.assertEqual(self.asked[-1][0:2] and [x for x in self.asked if x[0] == "infra-public"][-1], ("infra-public", "may", ["dev-2", "dev-book"]))
         away.set_away(config.Fleet.load(f.path), s, ["dev-1"], "8", by="mira")
+        for value in ("\u00b2", "25", "-1"):                                # (isdigit says yes to the first, and int refuses it)
+            with self.assertRaisesRegex(KiwiError, "for how many hours"):
+                away.set_away(f, s, ["dev-1"], value)
         names = [x for x in self.asked if x[0] == "infra-public"][-1][2]
         self.assertRegex(" ".join(names), r"^dev-1@\d+ dev-2 dev-book$")
         self.assertEqual(self.setting(f, "dev-1"), "on-demand")
@@ -552,7 +576,10 @@ class TestTheMaster(Base):
         run("7601")
         self.assertEqual(os.listdir(d), [])                                 # (no forward there: only an apply makes one)
         t.write(os.path.join(d, "public.ports"), "7601\n7602\n")
+        kept = open(os.path.join(d, "public.ports"))                        # (written beside: the VPN server reads it every two seconds, never half of it)
+        self.addCleanup(kept.close)
         run("7601")
+        self.assertEqual((kept.read(), os.listdir(d)), ("7601\n7602\n", ["public.ports"]))
         self.assertEqual(util.read_text(os.path.join(d, "public.ports")), "7601\n")
         run()
         self.assertEqual(util.read_text(os.path.join(d, "public.ports")), "")
@@ -707,6 +734,7 @@ class TestTheRows(Base):
         self.assertLessEqual(len(away.IMAGE), 50)
         self.assertEqual([away.on_image(x) for x in (None, {}, {"away_boot": "ready"}, {"away_boot": "next"}, {"away_boot": "image"})], [False] * 4 + [True])
         self.assertEqual(clientagent.parse("away_boot image\naway_boot else").get("away_boot"), "image")
+        self.assertTrue(away.on_image(clientagent.parse("away_boot none")))
 
     def test_on_its_page_and_while_it_waits(self):
         f = self.public()

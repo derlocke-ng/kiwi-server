@@ -284,7 +284,8 @@ class Backup(keys.OnTheMachine):
 
         def run(argv, **kwargs):
             script = shlex.split(argv[-1])[-1].replace("/etc/kiwi-server/disks", self.t + "/keys")
-            script = script.replace("/usr/local/bin/kiwi-stack", shlex.quote(stack)).replace("/run", self.t + "/run")
+            # (/run first: this checkout can lie under /home/runner)
+            script = script.replace("/run", self.t + "/run").replace("/usr/local/bin/kiwi-stack", shlex.quote(stack))
             script = 'docker() { read -r pw; echo "$pw $*" >> calls; }\n' + script
             return subprocess.run(["sh", "-c", script], env=self.env, cwd=self.t, **kwargs)
 

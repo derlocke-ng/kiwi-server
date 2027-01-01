@@ -373,6 +373,7 @@ class TestTheDisk(Agent):
 echo "$*" >> %s/did; [ ! -e %s/refuses ] || { echo busy >&2; exit 1; }
 sed -i 's/ rd.neednet=1//; s/ ip=dhcp//' %s/kargs
 """ % ((self.t,) * 5), 0o755)
+        self.w("bin/systemctl", "#!/bin/sh\n[ \"$1\" != is-system-running ] || echo running\n", 0o755)
         self.w("bin/ostree", "#!/bin/sh\n[ \"$*\" = 'admin status' ] && cat %s/status\n" % self.t, 0o755)
         self.script = self.script.replace("/proc/cmdline", self.t + "/cmdline").replace("/ostree/deploy/", self.t + "/ostree/deploy/").replace(
             "/run/ostree/staged-deployment", self.t + "/staged")

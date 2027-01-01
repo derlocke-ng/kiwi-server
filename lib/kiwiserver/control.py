@@ -713,6 +713,7 @@ class Control:
         self._pieces_making = threading.Lock()    # the machines' pieces: one making at a time (publish)
         self._pieces_stamp = None             # the network as it was when they were made last
         self._pieces_missing = set()          # the machines whose bundles could not be made at the last run
+        self._disks_first = {}                # a new machine whose disks are looked at before it gets its role: [until when (time.monotonic), the job]
         self._pieces_failed = -1e9            # when a making of them failed last (time.monotonic)
         self.skips = updateskip.Skips(self.dir)
         self._skip_reported = {}
@@ -12908,7 +12909,7 @@ class Control:
             return None
         if self._master_key(name, "keeps_its_key"):        # (a change of its WireGuard key that did not end: its pieces have the other one)
             return None
-        if self._older_than_its_task(name):
+        if self._older_than_its_task(name) or self._disk_check_open(name):
             return None
         sums = pieces.read_sums(self.pieces_dir, name)
         key = self._agent_keys().get(name)
@@ -12919,6 +12920,18 @@ class Control:
         window = sums.get("window") if re.fullmatch(r"[A-Za-z,]+@\d\d:\d\d\+\d+", str(sums.get("window") or "")) else "-"
         return "want %s %s %d %s %s %s" % (sums["plain"], sums["secret"], at, how, window,
                                            pieces.want_signature(key, name, sums["plain"], sums["secret"], at, how, window))
+
+    DISKS_FIRST = 900       # seconds a new machine's role waits for the look at its disks at most
+
+    def _disk_check_open(self, name):
+        """Does the look at a new machine's disks wait or run (_back)? Its role named now would start its apps on the system disk, and the
+        apply that follows would move them to the empty one without their files (the lab, 1 Jan 2027: the agent took the role within the same
+        minute). One that cannot be reached over SSH gets its role once that job has failed, at the latest after DISKS_FIRST."""
+        until, job = self._disks_first.get(name) or (0, None)
+        if time.monotonic() < until and (not job or (self.job(job) or {}).get("state") in ("waiting", "running")):
+            return True
+        self._disks_first.pop(name, None)
+        return False
 
     def _older_than_its_task(self, name):
         """Has the network changed since this machine's pieces were made, and a task of it begun since? An apply gives it the network
@@ -15422,6 +15435,8 @@ class Control:
                 if h and h.data_disk_pending and self.restored() is None:
                     state = fleetstate.read(self.fleet_dir, strict=True)
                     media = not any(name in (state.get(k) or {}) for k in ("applied", "rendered"))
+            if media:               # (before this report is answered: the answer would name the role made without the disk)
+                self._disks_first[name] = [time.monotonic() + self.DISKS_FIRST, None]
         self._note_runs(name, engine, boot)
         self._note_role_failed(name, body)
         os.makedirs(self.reports_dir, mode=0o700, exist_ok=True)
@@ -15874,8 +15889,11 @@ class Control:
     def _back(self, name, media=False):
         if media:
             try:
-                self.start("apply", [name], user="control", why="auto_data_disk")
+                job = self.start("apply", [name], user="control", why="auto_data_disk")
+                if name in self._disks_first:
+                    self._disks_first[name][1] = job
             except (KiwiError, OSError):
+                self._disks_first.pop(name, None)
                 util.warn("Kiwi could not start the disk check for %s." % name)
         with self._book:
             if name in self._coming:

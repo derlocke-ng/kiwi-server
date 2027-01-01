@@ -1021,7 +1021,7 @@ DESK_INSTALL = ("system", "keymap", "timezone", "lang", "disk", "disk_key", "net
 def _desktop_bodies(name, a, b):
     """One desktop's changes (its block under `clients:` as read, `a`, and as now, `b`) as its Settings on the control
     page save them: ([{desktop, settings, paths}, {desktop, install, paths}], the keys they cannot say). `settings` as
-    PUT /api/desktops/NAME/settings takes them (managed, tunnel, tunnel_choice, rings, apps, auto_connect: machtable.desk_settings), `install` as
+    PUT /api/desktops/NAME/settings takes them (managed, tunnel, tunnel_choice, rings, boot_ssh, apps, auto_connect: machtable.desk_settings), `install` as
     PUT /api/desktops/NAME/install ("" back to its default, a Wi-Fi taken away null). A settings body may be empty: the
     node drops what no longer counts (the tunnel with managed off) with any of them."""
     a = a if isinstance(a, dict) else {}
@@ -1043,10 +1043,17 @@ def _desktop_bodies(name, a, b):
             settings["apps"] = [str(x) for x in ([b[k]] if isinstance(b.get(k), str) else b.get(k) or [])]
         elif k in ("tunnel", "tunnel_choice") and k not in b:
             pass                # (gone: the node drops it too)
-        elif k == "unlock" and isinstance(b.get(k, {}), dict) and isinstance(a.get(k, {}), dict) \
-                and isinstance((b.get(k) or {}).get("rings") or [], list) \
-                and {x: y for x, y in (a.get(k) or {}).items() if x != "rings"} == {x: y for x, y in (b.get(k) or {}).items() if x != "rings"}:
-            settings["rings"] = [str(r) for r in (b.get(k) or {}).get("rings") or []]
+        elif k == "unlock" and isinstance(b.get(k, {}), dict) and isinstance(a.get(k, {}), dict):
+            old, new = a.get(k) or {}, b.get(k) or {}
+            other = (set(old) | set(new)) - {"rings", "ssh"}
+            if not isinstance(new.get("rings") or [], list) or not isinstance(new.get("ssh", False), bool) or any(
+                    old.get(x) != new.get(x) for x in other):
+                rest.append(k)
+                continue
+            if old.get("rings") != new.get("rings"):
+                settings["rings"] = [str(r) for r in new.get("rings") or []]
+            if old.get("ssh") != new.get("ssh"):
+                settings["boot_ssh"] = new.get("ssh") is True
         elif k == "install" and isinstance(a.get(k, {}), dict) and isinstance(b.get(k, {}), dict):
             ia, ib = a.get(k) or {}, b.get(k) or {}
             for key in sorted(set(ia) | set(ib)):

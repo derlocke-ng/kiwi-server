@@ -95,6 +95,13 @@ class TestClientProfileAndOrders(unittest.TestCase):
                        .replace("/etc/pki/ca-trust/source/anchors", self.t + "/anchors")
                        .replace("/usr/local/share/ca-certificates", self.t + "/no-certificates")
                        .replace("/etc/default/grub.d", self.t + "/grub.d")
+                       .replace("/etc/kiwi-client/boot", self.t + "/agent/pc")
+                       .replace("/run/kiwi-pc-ssh", self.t + "/run/kiwi-pc-ssh")
+                       .replace("/etc/kiwi-boot", self.t + "/sys/kiwi-boot")
+                       .replace("/etc/kiwi-shadow", self.t + "/sys/kiwi-shadow")
+                       .replace("/etc/shadow", self.t + "/sys/shadow")
+                       .replace("/etc/passwd", self.t + "/sys/passwd")
+                       .replace("/etc/group", self.t + "/sys/group")
                        .replace("/etc/kiwi-away", self.t + "/sys/kiwi-away")
                        .replace("/etc/initramfs-tools", self.t + "/sys/initramfs-tools")
                        .replace("/etc/dracut.conf.d", self.t + "/sys/dracut.conf.d")
@@ -1823,7 +1830,7 @@ class TestDiskPolicyIsSteady(unittest.TestCase):
         fleet = FakeFleet({"desk": {"unlock": {"rings": ["infra"]}}})
         fleet.defaults, fleet.dir = {}, "."
         fleet.resolve_path = lambda path: path
-        c = mock.Mock()
+        c = mock.Mock(fleet_dir=fleet.dir)
         c._read_once.side_effect = lambda name, make, **kw: make()
         with mock.patch("kiwiserver.config.Fleet.load", return_value=fleet), mock.patch("kiwiserver.federation.partners", return_value={}), \
                 mock.patch.object(machineagent, "url", return_value=""), mock.patch.object(machineagent, "addresses", return_value=[]):

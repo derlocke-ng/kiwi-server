@@ -1,7 +1,7 @@
 """The kernel images, network, Clevis and Dropbear hooks of initramfs-tools."""
-import os
 
 from ... import bootopen, util
+from .. import _bootimages as images
 from .relay import DEBIAN_PRIVATE
 
 DEBIAN_PACKAGES = "clevis clevis-luks clevis-initramfs"
@@ -16,30 +16,16 @@ DEBIAN_PACKAGES = "clevis clevis-luks clevis-initramfs"
 SUM_HOOK_PATH = "/etc/initramfs-tools/hooks/kiwi-boot-sum"
 BOOT_SEEN = "/var/lib/kiwi-server/boot-images"
 BOOT_LOCK = "/var/lib/kiwi-server/boot-images.lock"
-SUM_HOOK = r'''#!/bin/sh
-# kiwi-server: this boot system's mark, the fingerprint of what kiwi-server puts into it (backlog 535). With `sum`: the one of now
-[ "$1" = prereqs ] && exit 0
-export LC_ALL=C
-sum() {
-    for f in /etc/initramfs-tools/hooks/kiwi-* /etc/initramfs-tools/scripts/*/kiwi-* /etc/initramfs-tools/conf.d/kiwi-* \
+SUM_HOOK = images.sum_hook(
+    r"""/etc/initramfs-tools/hooks/kiwi-* /etc/initramfs-tools/scripts/*/kiwi-* /etc/initramfs-tools/conf.d/kiwi-* \
              /etc/dropbear/initramfs/authorized_keys /etc/dropbear/initramfs/dropbear.conf /etc/dropbear-initramfs/authorized_keys \
-             /etc/dropbear-initramfs/config /etc/kiwi-server/boot-relay/targets /etc/kiwi-server/boot-relay/hosts/*; do
-        if [ -f "$f" ]; then echo "$f"; cat "$f"; fi
-    done
-    # (keys by their public half: nothing private goes into a fingerprint; one dropbearkey cannot read by its size and time)
-    for k in /etc/dropbear/initramfs/dropbear_*_host_key /etc/dropbear-initramfs/dropbear_*_host_key /etc/kiwi-server/boot-relay/key; do
-        if [ -f "$k" ]; then echo "$k"; dropbearkey -y -f "$k" 2>/dev/null | grep '^ssh-' || stat -c 'unread %s %Y' "$k"; fi
-    done
-    # the hooks there are, by name: a package that came or went (dropbear-initramfs, clevis's), not its version, which makes
+             /etc/dropbear-initramfs/config /etc/kiwi-server/boot-relay/targets /etc/kiwi-server/boot-relay/hosts/*""",
+    "/etc/dropbear/initramfs/dropbear_*_host_key /etc/dropbear-initramfs/dropbear_*_host_key /etc/kiwi-server/boot-relay/key",
+    """    # the hooks there are, by name: a package that came or went (dropbear-initramfs, clevis's), not its version, which makes
     # its own boot system; and the TPM's part of Clevis (Self-unlock), which clevis's hook takes when it is there
     ls -1 /usr/share/initramfs-tools/hooks /etc/initramfs-tools/hooks 2>/dev/null || true
     if [ -e /usr/bin/clevis-decrypt-tpm2 ]; then echo tpm2; fi
-}
-mark=$(sum | sha256sum | cut -c1-32)
-if [ "${1:-}" = sum ]; then echo "$mark"; exit 0; fi
-mkdir -p "$DESTDIR/etc/kiwi-boot"
-: > "$DESTDIR/etc/kiwi-boot/$mark"
-'''
+""")
 # One boot system made at a time on the machine: kiwi-server's scripts take BOOT_LOCK before they change what goes into one
 # (boot_lock) and hold it to their end; every other mkinitramfs, apt's and unattended-upgrades' (a new kernel, a package's
 # trigger) too, takes it by this file, which mkinitramfs reads at its start (initramfs.conf(5)), and holds it while it makes
@@ -47,15 +33,7 @@ mkdir -p "$DESTDIR/etc/kiwi-boot"
 # what runs after mkinitramfs in an update-initramfs of apt's (its post-update hooks: Armbian's uInitrd), which the check of
 # each image finds at the next apply.
 LOCK_CONF_PATH = "/etc/initramfs-tools/conf.d/kiwi-boot-lock"
-LOCK_CONF = r'''# kiwi-server: one boot system made at a time (backlog 535), kiwi-server's and apt's alike. Not at boot: no such folder there
-if [ -z "${KIWI_BOOT_LOCKED:-}" ] && [ -w @DIR@ ] && [ -w @LOCK@ ] && command -v flock >/dev/null 2>&1; then
-    exec 8>>@LOCK@
-    flock -w 900 8 || true
-    # (got or waited out: what runs below, a hook that sources conf.d again, never waits for the lock its parent holds)
-    KIWI_BOOT_LOCKED=1
-    export KIWI_BOOT_LOCKED
-fi
-'''.replace("@DIR@", os.path.dirname(BOOT_LOCK)).replace("@LOCK@", BOOT_LOCK)
+LOCK_CONF = images.lock_conf(BOOT_LOCK, strict=False)
 # The shell functions boot_lock (see above; in a script before its first file for the boot system) and boot_images: stdout
 # "image VERSION ok|made" or "image VERSION failed FREE-KB SSH WHY" for each kernel, then "image-boots VERSION", the one it
 # starts by default; it fails when one was not made. SSH: "ssh" when the image it has (the one before) holds Boot SSH's server, else "-". WHY: full
@@ -64,14 +42,11 @@ fi
 # for "?": name. A failed boot_lock (15 minutes) fails the script. Armbian's kernel package links /boot/Image to the kernel installed last, its post-update hook (99-uboot)
 # links /boot/uInitrd to the uInitrd made last: that kernel's is made last, and the link set back to it after another kernel's
 # (the board's own hook, read on an Orange Pi 4 LTS, 26 Dec 2026). GRUB starts the newest.
+_BUSY = "another apply makes its boot systems now (15 minutes waited): the next apply tries again"
+_CHECK_COPY = r'''        [ -z "$uboot" ] || { [ -f "$u" ] && [ "$(stat -c %s "$u")" = "$(( $(stat -c %s "$i") + 64 ))" ] && [ "$(tail -c +65 "$u" | sha256sum)" = "$(sha256sum < "$i")" ]; } || return 3
+'''
 BOOT_IMAGES = r'''
-boot_lock() {
-    [ -z "${KIWI_BOOT_LOCKED:-}" ] || return 0
-    mkdir -p @DIR@
-    exec 9>>@LOCK@
-    if ! flock -w 900 9; then echo "another apply makes its boot systems now (15 minutes waited): the next apply tries again" >&2; return 1; fi
-    KIWI_BOOT_LOCKED=1; export KIWI_BOOT_LOCKED
-}
+@BOOT_LOCK@
 pkg_state() { dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null || true; }
 pkg_in() {      # PACKAGE...: each in, not only known (a purge that stopped halfway leaves "config-files"); its triggers may wait
     for p; do case $(pkg_state "$p") in installed|triggers-awaited|triggers-pending) ;; *) return 1 ;; esac; done
@@ -102,23 +77,11 @@ boot_images() {
     uboot=
     if [ -e /etc/initramfs/post-update.d/99-uboot ] || [ -L /boot/uInitrd ]; then uboot=1; fi
     t=$(mktemp -d)
-    kernels() {
-        for f in /boot/vmlinuz-* /boot/initrd.img-*; do
-            [ -e "$f" ] || continue
-            v=${f#/boot/vmlinuz-}; v=${v#/boot/initrd.img-}
-            case $v in *.bak|*.new|*.dpkg-bak|*.dpkg-*|*.old-dkms) continue ;; esac
-            printf '%s\n' "$v"
-        done | sort -uV > "$t/all"
-        { grep -vxF -e "$boots" "$t/all" || true; grep -xF -e "$boots" "$t/all" || true; } > "$t/order"
-    }
-    room() { stat -f -c '%f %S' /boot/ | awk '{ print int($1 * $2 / 1024) }'; }
-    look() { { stat -c '%i.%s.%Y' "$i" || echo -; if [ -n "$uboot" ]; then stat -c '%i.%s.%Y' "$u" || echo -; fi; } 2>/dev/null | tr '\n' /; }
-    has() {     # 0: read whole, with the mark of now, and the board's copy is that image; 1 no mark, 2 unread, 3 the copy
-        lsinitramfs "$i" > "$t/list" 2>/dev/null </dev/null || return 2
-        grep -qxF "etc/kiwi-boot/$now" "$t/list" || return 1
-        [ -z "$uboot" ] || { [ -f "$u" ] && [ "$(stat -c %s "$u")" = "$(( $(stat -c %s "$i") + 64 ))" ] && [ "$(tail -c +65 "$u" | sha256sum)" = "$(sha256sum < "$i")" ]; } || return 3
-    }
-    note() { awk -v v="$1" '$1 != v' @SEEN@ > @SEEN@.new; echo "$1 $2" >> @SEEN@.new; mv -f @SEEN@.new @SEEN@; }
+@INVENTORY@
+@ROOM@
+@LOOK@
+@INSPECT@
+@NOTE@
     back() {    # Armbian: /boot/uInitrd to the image of the kernel it starts, after another one's was made
         if [ -n "$boots" ] && [ -L /boot/uInitrd ] && [ -f "/boot/uInitrd-$boots" ]; then
             l=$(readlink /boot/uInitrd); [ "${l##*/}" = "uInitrd-$boots" ] || ln -sfn "uInitrd-$boots" /boot/uInitrd
@@ -132,37 +95,18 @@ boot_images() {
         st=$(look)
         if awk -v v="$v" -v s="$st $now" '$1 == v && substr($0, length(v) + 2) == s { f = 1 } END { exit !f }' @SEEN@; then state=ok
         elif ! awk -v v="$v" '$1 == v && $2 == "due" { f = 1 } END { exit !f }' @SEEN@ && has; then state=ok
-        elif [ -n "$uboot" ] && [ -f "$u" ] && ! { cp -p "$u" "$k.new" && mv -f "$k.new" "$k"; } 2>/dev/null; then
+        elif [ -n "$uboot" ] && [ -f "$u" ] && ! { @COPY_BESIDE@; } 2>/dev/null; then
             # (the board's hook writes over the file the board starts from: without room for a copy of it, it stays as it is)
             rm -f "$k.new"; why=full
         else
-            if update-initramfs -u -k "$v" > "$t/out" 2>&1 </dev/null; then
-                has; r=$?
-                # (on the disk before anything counts on it: the old Tang binding goes next, and a power cut may follow)
-                case $r in 0) if sync; then state=made; else why=sync; fi ;; 1) why=unmarked ;; 2) why=unread ;; *) why=uinitrd ;; esac
-            elif grep -q 'No space left on device' "$t/out"; then why=full
-            else why="said $(grep -v '^update-initramfs: Generating\|^I: \|^W: ' "$t/out" | tail -n 1 | tr -cd '[:print:]' | cut -c1-120)"
-            fi
+@BUILD@
             # a write that broke off: the one that worked comes back
             if [ -f "$k" ]; then if [ -n "$state" ] || [ "$why" = unmarked ]; then rm -f "$k"; else mv -f "$k" "$u"; fi; fi
             [ "$v" = "$boots" ] || back
         fi
-        if [ -z "$state" ]; then
-            note "$v" due
-            ssh=-; if lsinitramfs "$i" 2>/dev/null </dev/null | grep -qx 'usr/sbin/dropbear'; then ssh=ssh; fi
-            echo "image $v failed $(room) $ssh $why" >> "$t/res"; return
-        fi
-        note "$v" "$(look) $now"
-        echo "image $v $state" >> "$t/res"
+@RESULT@
     }
-    : > "$t/res"
-    kernels
-    while IFS= read -r v; do one "$v"; done < "$t/order"
-    # (apt, waiting for this to end, may have put in or taken out a kernel meanwhile: one that came is looked at too, one that
-    # went altogether is not said)
-    kernels
-    while IFS= read -r v; do grep -qF "image $v " "$t/res" || one "$v"; done < "$t/order"
-    awk 'NR == FNR { here[$1]; next } $3 != "failed" || $6 != "modules" || ($2 in here)' "$t/all" "$t/res" > "$t/said"
+@SCAN@
     back
     if [ -n "$boots" ] && [ -L /boot/uInitrd ] && [ "$(readlink /boot/uInitrd | sed 's#.*/##')" != "uInitrd-$boots" ]; then
         echo "image $boots failed $(room) - link" >> "$t/said"
@@ -174,8 +118,17 @@ boot_images() {
     rm -rf "$t"
     [ "$bad" = 0 ]
 }
-'''.replace("@SUM_HOOK@", SUM_HOOK).replace("@LOCK_CONF@", LOCK_CONF).replace("@HOOK@", SUM_HOOK_PATH).replace("@SEEN@", BOOT_SEEN) \
-    .replace("@LOCKCONF@", LOCK_CONF_PATH).replace("@LOCK@", BOOT_LOCK).replace("@DIR@", os.path.dirname(BOOT_LOCK))
+'''
+BOOT_IMAGES = (BOOT_IMAGES
+               .replace("@BOOT_LOCK@\n", images.boot_lock(BOOT_LOCK, busy=_BUSY))
+               .replace("@SUM_HOOK@", SUM_HOOK).replace("@LOCK_CONF@", LOCK_CONF).replace("@HOOK@", SUM_HOOK_PATH)
+               .replace("@SEEN@", BOOT_SEEN).replace("@LOCKCONF@", LOCK_CONF_PATH)
+               .replace("@INVENTORY@\n", images.kernels("/boot", "initrd.img-")).replace("@ROOM@\n", images.room("/boot", reserved=True))
+               .replace("@LOOK@", images.look(' if [ -n "$uboot" ]; then stat -c \'%i.%s.%Y\' "$u" || echo -; fi;'))
+               .replace("@INSPECT@\n", images.inspect_image("lsinitramfs", check_copy=_CHECK_COPY))
+               .replace("@NOTE@\n", images.note(BOOT_SEEN)).replace("@COPY_BESIDE@", images.copy_beside("$u", "$k"))
+               .replace("@BUILD@\n", images.build('update-initramfs -u -k "$v"'))
+               .replace("@RESULT@\n", images.result("lsinitramfs", "usr/sbin/dropbear")).replace("@SCAN@\n", images.SCAN))
 
 # Debian's initramfs has no network unless told. stdin: the IP= value, with IFACE for the
 # interface that holds the default route.
@@ -315,25 +268,13 @@ boot_images || whole=
 [ -n "$whole" ] || { rm -f "$e"; exit 0; }
 # when it had it: what each image holds, read: no SSH server in any (the mark says what went in); a copy of one before that
 # has it goes
-for f in /boot/initrd.img-*; do
-    [ -n "$there" ] && [ -f "$f" ] || continue
-    case $f in *.new) continue ;; esac
-    why=
-    if ! lsinitramfs "$f" 2>/dev/null </dev/null > "$e"; then why=unread
-    elif grep -qx 'usr/sbin/dropbear' "$e"; then why=left
-    fi
-    [ -n "$why" ] || continue
-    case $f in
-        *.bak|*.dpkg-bak) rm -f "$f" ;;
-        *) v=${f#/boot/initrd.img-}; note "$v" due; echo "image $v failed 0 ssh $why"; whole= ;;
-    esac
-done
+@BACKUPS@
 rm -f "$e"
 [ -n "$whole" ] || exit 0
 if [ "$purged" != yes ]; then echo "purge failed $purged"; exit 0; fi
 rm -f $due
 if [ -n "$there" ]; then echo removed; fi
-'''
+'''.replace("@BACKUPS@\n", images.check_backups("/boot/initrd.img-*", "lsinitramfs", "usr/sbin/dropbear", "/boot/initrd.img-", backup='rm -f "$f"'))
 
 # Debian's and Armbian's boot system asks the TPM only with clevis-tpm2 in it: every kernel's is looked at and made where it lacks
 # that (unlock.BOOT_IMAGES), and the one it starts by default must have it, or Self-unlock is not turned on

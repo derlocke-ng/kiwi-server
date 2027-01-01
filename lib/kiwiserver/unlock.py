@@ -10,6 +10,7 @@ Unlock.
 """
 import atexit
 import base64
+import contextlib
 import hashlib
 import ipaddress
 import json
@@ -1048,7 +1049,7 @@ def unbind_rings(host, tgt):
 def _unlock_key(fleet):
     """A key for the initramfs and for nothing else: what a person does with it there is
     limited by its line in authorized_keys, and it opens no running machine."""
-    return util.ssh_key(fleet.resolve_path("secrets/unlock_ed25519"), "kiwi-unlock")
+    return util.ssh_key(fleet.resolve_path(UNLOCK_KEY), "kiwi-unlock")
 
 
 def authorized_line(host):
@@ -1108,6 +1109,120 @@ def controller_keys(fleet):
 
 def _keep_json(fleet, rel, got):
     util.write_text(fleet.resolve_path(rel), json.dumps(got, indent=1, sort_keys=True) + "\n", 0o600)
+
+
+# The same installed-key record as a server's. A PC reports one digest for all
+# its images. Until the first confirmation keep the key sent with the profile.
+# The PC can go offline between installing that key and sending its report.
+PC_KEYS = "desktop/"
+UNLOCK_KEY = "secrets/unlock_ed25519"
+
+
+def _pc_keys(path):
+    from . import pcboot
+    public = " ".join(util.read_text(path + ".pub").split()[:2])
+    if not re.fullmatch(pcboot.PUBLIC, public):
+        raise KiwiError("The network needs an Ed25519 unlock key.")
+    return (public + "\n").encode()
+
+
+def pc_profile(fleet, name, block, state):
+    """Append only to the profile the control node signs for this PC."""
+    from . import config, pcboot
+    if pcboot.setting(block):
+        keys = _pc_keys(_unlock_key(fleet))
+        lines = b"boot_ssh on\nboot_ssh_keys " + base64.b64encode(keys) + b"\n"
+        host = fleet.pins().get(config.PC_BOOT_KEY % name)
+        if host:
+            lines += ("boot_ssh_pin %s\n" % ssh_fingerprint(host)).encode()
+        return lines
+    if state and state != "off" or pc_recorded(fleet, name):
+        return b"boot_ssh off\n"
+    return b""
+
+
+def pc_recorded(fleet, name):
+    return PC_KEYS + name in _json_at(fleet, CONTROLLER_KEYS_IN)
+
+
+def forget_pc_keys(fleet, name, reports):
+    """Drop the installed-key record and address with the old enrolment."""
+    note_pc_keys(fleet, name, {"boot_ssh": "off"})
+    if reports:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(pc_source(reports, name))
+
+
+def pc_removals(fleet, rows):
+    """The PC can have received the profile without having reported its first state yet."""
+    have = _json_at(fleet, CONTROLLER_KEYS_IN)
+    for row in rows:
+        if PC_KEYS + row["name"] in have and row["facts"].get("boot_ssh") in (None, "off"):
+            row["boot_ssh_pending"] = True
+
+
+def _pc_digest(fleet):
+    path = fleet.resolve_path(UNLOCK_KEY)
+    return hashlib.sha256(_pc_keys(path)).hexdigest() if util.there(path + ".pub") else ""
+
+
+def pc_keys_left(fleet):
+    """PCs that still need an older network key, including PCs that are off."""
+    from . import tangkeys
+    clients = tangkeys.clients(fleet)
+    if not clients:
+        return []
+    have = _json_at(fleet, CONTROLLER_KEYS_IN)
+    pcs = [n for n in clients if have.get(PC_KEYS + n)]
+    if not pcs:
+        return []
+    now = _pc_digest(fleet)
+    return sorted(n for n in pcs if have[PC_KEYS + n] != [now])
+
+
+def pc_identity(fleet, name):
+    """Use exactly the key the PC last confirmed."""
+    have = _json_whole(fleet, CONTROLLER_KEYS_IN).get(PC_KEYS + name)
+    path = fleet.resolve_path(UNLOCK_KEY)
+    if have and have != [_pc_digest(fleet)]:
+        if not re.fullmatch("[0-9a-f]{64}", have[0]):
+            raise KiwiError("The PC's unlock key is unknown.")
+        return path + "." + have[0]
+    return path
+
+
+def note_pc_keys(fleet, name, facts, offered=False):
+    """Keep the confirmed private identity across replacements of the network key.
+    A failed or partial rebuild never releases the previous one."""
+    key = PC_KEYS + name
+    with _recording(fleet):
+        have = _json_whole(fleet, CONTROLLER_KEYS_IN)
+        before = have.get(key)
+        digest = facts.get("boot_ssh_keys")
+        if facts.get("boot_ssh") == "off":
+            have.pop(key, None)
+        elif digest or offered and not before:
+            now = _pc_digest(fleet)
+            digest = digest or now
+            if now and digest == now:
+                path = fleet.resolve_path(UNLOCK_KEY)
+                if not util.there(path + "." + digest):
+                    util.write_bytes(path + "." + digest, util.read_bytes(path), 0o600)
+                have[key] = [digest]
+            elif digest and (not before or util.there(fleet.resolve_path(UNLOCK_KEY + "." + digest))):
+                # Another key that is kept here counts more than what was only sent. One that nobody knows replaces no key that is known:
+                # the last one that may open this PC's boot system would go.
+                have[key] = [digest]
+        else:
+            have.setdefault(key, [])
+        if before == have.get(key):
+            return False
+        _keep_json(fleet, CONTROLLER_KEYS_IN, have)
+        if before and before not in have.values() and re.fullmatch("[0-9a-f]{64}", before[0]):
+            old = fleet.resolve_path(UNLOCK_KEY + "." + before[0])
+            if util.there(old):
+                os.remove(old)
+        return True
 
 
 def boot_keys_left(fleet, names):
@@ -2862,7 +2977,66 @@ def _send_password(host, runner, argv, key):
         return runner(argv, input=key.encode(), capture_output=True, timeout=TYPED_TAKES)
     except subprocess.TimeoutExpired:
         raise KiwiError("%s: its boot system took the connection and did not open the disk within %d s: type the LUKS "
-                        "password at its console, then update it" % (host.name, TYPED_TAKES))
+                        "password at its console, then update it" % (getattr(host, "name", host), TYPED_TAKES))
+
+
+def pc_source(folder, name):
+    return os.path.join(folder, "clients", name + ".from")
+
+
+def pc_lan(fleet, name, facts, folder):
+    """The peer of the last accepted report. A hint only, never a proof of identity."""
+    try:
+        ip = ipaddress.ip_address(util.read_text(pc_source(folder, name)).strip())
+        if not ip.is_private or ip.is_link_local or not any(ip in net for net in _AT_HOME):
+            return ""
+        ranges = [fleet.vpn_subnet()] + [fleet.mesh_of(m) for m in fleet.masters()]
+        if any(ip in ipaddress.ip_network(net, strict=False) for net in ranges):
+            return ""
+        with contextlib.suppress(KiwiError):      # A PC need not have a place on the VPN.
+            if str(ip) == fleet.device_ips([name]).get(name):
+                return ""
+        for link in facts.get("vpn", []):
+            if link["address"] and ip == ipaddress.ip_interface(link["address"]).ip:
+                return ""
+        return str(ip)
+    except (OSError, ValueError):
+        return ""
+
+
+def send_pc_password(fleet, name, facts, folder):
+    """One SSH session, with only the boot pin and the network's confirmed identity. Nothing from the remote command, even its last
+    error, goes to a job log. ("" when the boot system took the password, else what to say; was it asked at all)"""
+    silent = "%s does not answer over SSH. Type its LUKS password at its screen." % name
+    from . import clientagent, config, pcboot
+    address = pc_lan(fleet, name, facts, folder)
+    host = fleet.pins().get(config.PC_BOOT_KEY % name) or ""
+    if not address or not re.fullmatch(pcboot.PUBLIC, host) or facts.get("boot_ssh_key", host) != host:
+        return silent, False
+    identity = pc_identity(fleet, name)
+    if not util.there(identity):
+        return silent, False
+    try:
+        password, _current = clientagent.disk_password_now(fleet, name, facts)
+    except KiwiError as e:
+        return str(e), False
+    if facts.get("disk") and clientagent.disk_sum(password) != facts["disk"]:
+        return "Type the LUKS password at the PC's screen.", False
+    with tempfile.TemporaryDirectory() as work:
+        path = os.path.join(work, "known_hosts")
+        util.write_text(path, "kiwi-boot %s\n" % host, 0o600)
+        argv = (["ssh", "-F", "/dev/null", "-T", "-o", "IdentityAgent=none", "-o", "IdentitiesOnly=yes",
+                 "-o", "CertificateFile=none", "-o", "PreferredAuthentications=publickey", "-i", identity] + remote.SSH_OPTS
+                + remote._only_known(path, "kiwi-boot") + ["-p", str(pcboot.PORT), "root@" + address, "unlock"])
+        try:
+            result = _send_password(name, subprocess.run, argv, password)
+        except (OSError, KiwiError, subprocess.SubprocessError):
+            result = None
+    if result is not None and _key_not_on_record(result):
+        raise KiwiError("Another SSH host key answers at %s." % address)
+    if result is None or result.returncode == 255:      # (255: ssh itself, not the command there)
+        return silent, True
+    return "%s did not open its disk over SSH. Type its LUKS password at its screen." % name if result.returncode else "", True
 
 
 def _as_new_installation(host, address, port, runner):
@@ -3445,10 +3619,25 @@ def groups_now(rows, times, said=None):
     return out
 
 
+def pc_ssh_offered(block, facts):
+    from . import pcboot
+    agent = str(facts.get("agent") or "")
+    # (a PC whose person keeps its LUKS password to themselves: the control node has nothing to send)
+    from . import clientagent
+    return pcboot.setting(block) or agent.isdigit() and int(agent) >= 79 and bool(facts.get("crypt")) and clientagent.disk_by_network(block)
+
+
+def pc_ssh_state(enabled, facts, pending=False):
+    state = facts.get("boot_ssh")
+    if not enabled:
+        return "removing" if pending or state and state != "off" else "off"
+    return state if state and state != "off" else "waiting"
+
+
 def pc_rows(fleet, servers):
     """Every PC and laptop with Kiwi Agent, for Disk unlock: [{name, groups: its VPN groups (None: not known), acts, rings: [{ring,
     server, on}], threshold, off: too few of them are on, minutes}]. Never a machine. pcs_now() adds what changes by the minute."""
-    from . import config, rings as ringsmod, tangkeys
+    from . import clientagent, config, pcboot, rings as ringsmod, tangkeys
     blocks, out = tangkeys.clients(fleet), []
     for name, groups in sorted(tangkeys.computers(fleet).items()):
         u = config.disk_unlock(blocks[name]["unlock"]) if isinstance(blocks[name].get("unlock"), dict) else {}
@@ -3456,7 +3645,7 @@ def pc_rows(fleet, servers):
         rings = [{"ring": r, "server": servers[r][0].name, "on": not ringsmod.is_stopped(servers, r)} for r in named
                  if r in servers and not isinstance(servers[r][0], OperatorRing)]
         need = int(u.get("threshold") or len(named))        # (it needs every Tang server it names, unless its settings say fewer)
-        out.append({"name": name, "groups": groups, "acts": tangkeys.acts(fleet, u, groups), "rings": rings, "threshold": need,
+        out.append({"name": name, "groups": groups, "ssh": pcboot.setting(blocks[name]), "sends": clientagent.disk_by_network(blocks[name]), "acts": tangkeys.acts(fleet, u, groups), "rings": rings, "threshold": need,
                     "off": sum(1 for r in rings if r["on"]) < need, "minutes": int(u.get("minutes") or 5)})
     return out
 
@@ -3477,8 +3666,11 @@ def pcs_now(rows, times, said=None):
                              acts="automatic" if until is not None else r["acts"]))
         if r["rings"] and not bound and chip:
             text = "Its disk is not bound to Tang yet"
-        out.append(dict(r, kind="laptop" if f.get("chassis") == "laptop" else "PC", chip=chip, line=text, until=until,
-                        waits=bool(row.get("waits")), waits_away=bool(row.get("waits_away")), away=row.get("away"), can=chip == TANG))
+        ssh = pc_ssh_state(r.get("ssh"), f, row.get("boot_ssh_pending"))
+        out.append(dict(r, boot_ssh=ssh, boot_ssh_why=f.get("boot_ssh_why", ""),
+                        kind="laptop" if f.get("chassis") == "laptop" else "PC", chip=chip, line=text, until=until,
+                        waits=bool(row.get("waits")), waits_away=bool(row.get("waits_away")), away=row.get("away"),
+                        can=chip == TANG or ssh in ("installed", "on") and f.get("crypt") != 0 and r.get("sends", True)))
     return out
 
 

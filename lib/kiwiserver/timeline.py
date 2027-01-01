@@ -196,6 +196,8 @@ def _logged(e):
         who = "%s (%s)" % (who, e["address"]) if who else "From %s" % e["address"]
     said = None if a in VERBS else auditwords.said(e)
     what, detail = said["title"] if said else VERBS.get(a, a[:1].upper() + a[1:]), str(e.get("error") or "")[:200]
+    if a == "unlock" and e.get("pc_unlock"):
+        what = "Requested disk unlock"
     info = (said or {}).get("info") or ""
     if auditwords.link_outcome(e):
         detail = said["line"]
@@ -313,7 +315,8 @@ def _job(j):
         a = "netboot-cancel"
     when = j.get("started") or j.get("id") or ""
     doing = (j.get("state") or "") in ("running", "waiting")
-    return {"time": when, "ts": _ts(when), "what": (DOING if doing else VERBS).get(a, a), "who": str(j.get("person") or "") or person(j.get("user")),
+    what = "Requested disk unlock" if a == "unlock" and j.get("pc_unlock") else (DOING if doing else VERBS).get(a, a)
+    return {"time": when, "ts": _ts(when), "what": what, "who": str(j.get("person") or "") or person(j.get("user")),
             "device": str(j.get("user") or "") if j.get("person") else "",
             "kind": KIND_OF.get(a, "task"), "state": j.get("state") or "", "detail": "", "job": j.get("id") or "",
             "source": "control", "action": a, "hosts": _machines(j.get("hosts"))}

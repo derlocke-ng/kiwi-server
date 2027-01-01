@@ -88,6 +88,198 @@ class TestTheLoop(unittest.TestCase):
         os.killpg(p.pid, signal.SIGKILL)
         return p.communicate()[0]
 
+    def ssh_image(self, how="nm", driver="e1000"):
+        self.w("ask/ask.1", "Id=cryptsetup:" + DISK + "\n")
+        self.card("eth0", 1)
+        os.symlink("/drivers/" + driver, self.t + "/net/eth0/device/driver")
+        self.w("address.eth0", "2: eth0 inet 192.168.2.77/24 scope global\n")
+        os.mkdir(self.t + "/boot")
+        for name, value in (("root", DISK), ("ca.pem", "ours"), ("page", "https://control.test:8443"), ("addresses", "192.168.2.30 10.1.1.2"),
+                            ("host_key", "key"), ("a" * 32, ""), ("sshd_config", "Port 2222")):
+            self.w("boot/" + name, value + "\n")
+        text = self.read("loop")
+        for path, target in (("/etc/kiwi-boot", "/boot"), ("/run/kiwi-pc-ssh", "/run/kiwi-pc-ssh"),
+                             ("/usr/sbin/sshd", "/bin/sshd"), ("/usr/sbin/dropbear", "/bin/dropbear"),
+                             ("/scripts/local-bottom/kiwi-pc-ssh", "/bin/stop")):
+            text = text.replace(path, self.t + target)
+        self.w("loop", text.replace('while sleep "$pause"; do', 'for round in 1 2 3; do sleep .05;'))
+        for command in ("sshd", "dropbear", "dropbearkey", "stop"):
+            self.w("bin/" + command, f'#!/bin/sh\necho "{command} $*" >> {self.t}/said\n[ ! -e {self.t}/bad ]\n')
+        self.w("bin/curl", r'''#!/bin/bash
+cd ROOT
+echo "$*" >> probed
+case ${@: -1} in
+    */adv) [ -e home ]; exit ;;
+esac
+[[ $* == *"--cacert ROOT/boot/ca.pem"* && $* == *"--resolve control.test:8443:192.168.2.30"* &&
+   $* == *"--interface eth0"* && $* != *"--location"* && $* == *"https://control.test:8443/api/client/ca" ]] || exit 1
+[ "$(cat boot/ca.pem)" = "$(cat issuer 2>/dev/null)" ] || exit 60
+cat code
+'''.replace("ROOT", self.t))
+        self.w("code", "200")
+        self.how = how
+
+    def turns(self, change=""):
+        self.w("said", "")
+        self.w("probed", "")
+        script = self.read("loop").replace('for round in 1 2 3; do', 'for round in 1 2 3; do\n' + change + "\n")
+        subprocess.run(["bash", "-c", script + "\nwait; trap - EXIT; exit 0", "loop", self.how], cwd=self.t,
+                       env=dict(os.environ, PATH=self.t + "/bin:" + os.environ["PATH"]), timeout=5, capture_output=True, check=True)
+        return self.read("said")
+
+    def test_without_clevis_the_loop_only_serves_ssh(self):
+        self.ssh_image()
+        self.w("issuer", "ours")
+        os.remove(self.t + "/bin/clevis")
+        self.w("bin/clevis-luks-common-functions", "exit 97\n")
+        self.assertIn("start kiwi-pc-ssh@192.168.2.77.service", self.turns())
+        self.assertEqual(self.read("asked"), "")
+        self.assertNotIn("clevis", awayboot.SSH_DRACUT)
+        self.assertIn("network-manager", awayboot.SSH_DRACUT)
+        self.assertIn("auto_add_modules net", awayboot.SSH_HOOK)
+        self.assertNotIn("echo clevis", awayboot.SSH_HOOK)
+
+    def test_ready_proves_the_image_before_a_prompt_or_network(self):
+        self.ssh_image()
+        os.remove(self.t + "/ask/ask.1")
+        for how, check in (("nm", "sshd -t -f"), ("lan", "dropbearkey -y -f")):
+            self.how = how
+            self.w("bad", "")
+            self.assertIn(check, self.turns())
+            self.assertEqual(self.read("run/kiwi-pc-ssh/ready"), "")
+            os.remove(self.t + "/bad")
+            self.assertIn(check, self.turns())
+            self.assertEqual(self.read("run/kiwi-pc-ssh/ready"), "a" * 32 + "\n")
+            self.assertEqual(self.read("ip") + self.read("probed"), "")
+            os.remove(self.t + "/run/kiwi-pc-ssh/ready")
+
+    def test_ssh_on_wired_address_only_at_home(self):
+        self.ssh_image()
+        self.assertNotIn("kiwi-pc-ssh@", self.turns())
+        self.w("issuer", "another")
+        self.assertNotIn("kiwi-pc-ssh@", self.turns())
+        self.w("issuer", "ours")
+        self.w("code", "302")
+        self.assertNotIn("kiwi-pc-ssh@", self.turns())
+        self.w("code", "200")
+        self.assertEqual(self.turns().count("start kiwi-pc-ssh@192.168.2.77.service"), 1)
+        self.assertEqual(self.read("probed").count("192.168.2.30 https://"), 1)
+        self.assertIn("--capath " + self.t + "/boot", self.read("probed"))
+        os.remove(self.t + "/issuer")
+        self.w("home", "")
+        self.assertNotIn("start kiwi-pc-ssh@", self.turns())
+
+    def test_only_private_control_addresses(self):
+        self.ssh_image()
+        self.w("issuer", "ours")
+        self.w("192.168.2.30", "")
+        self.w("boot/addresses", "* 192.168.2.300 172.15.1.1 172.32.0.1 8.8.8.8 fe80::1 2001::1 fc12:::1 fd12:1 fd12::a::1 10.1 10.1.1.01\n")
+        self.assertNotIn("start kiwi-pc-ssh@", self.turns())
+        self.assertNotIn("--resolve", self.read("probed"))
+        self.w("boot/addresses", "172.16.0.1 172.31.1.2 fc12::1 FD01::a 192.168.2.30\n")
+        self.assertIn("start kiwi-pc-ssh@", self.turns())
+        for address in ("172.16.0.1", "172.31.1.2", "[fc12::1]", "[FD01::a]"):
+            self.assertIn("--resolve control.test:8443:" + address, self.read("probed"))
+
+    def test_ula_only_card(self):
+        self.ssh_image()
+        self.w("issuer", "ours")
+        self.w("address.eth0", "2: eth0 inet6 fd01::77/64 scope global\n")
+        self.w("boot/addresses", "fd01::30\n")
+        self.w("bin/curl", self.read("bin/curl").replace("8443:192.168.2.30", "8443:[fd01::30]"))
+        self.assertIn("start kiwi-pc-ssh@fd01::77.service", self.turns())
+        self.how = "lan"
+        self.assertIn("-p [fd01::77]:2222", self.turns())
+        for address in ("::", "::1", "ff02::1"):
+            self.w("address.eth0", f"2: eth0 inet6 {address}/64 scope global\n")
+            self.assertNotIn("dropbear -F", self.turns())
+
+    def test_second_cable_proves_home(self):
+        self.ssh_image()
+        self.card("eth1", 1, 3)
+        self.w("address.eth1", "3: eth1 inet 10.1.1.3/24 scope global\n")
+        self.w("issuer", "ours")
+        self.w("bin/curl", self.read("bin/curl").replace("interface eth0", "interface eth1"))
+        events = self.turns('[ "$round" != 2 ] || echo 0 > net/eth1/carrier')
+        self.assertIn("start kiwi-pc-ssh@10.1.1.3.service", events)
+        self.assertIn("stop kiwi-pc-ssh@10.1.1.3.service", events)
+        self.assertNotIn("start kiwi-pc-ssh@192", events)
+
+    def test_ssh_stops_for_link_question_and_address_changes(self):
+        self.ssh_image()
+        self.w("issuer", "ours")
+        for change in ("echo 0 > net/eth0/carrier", "echo '2: eth0 inet 10.0.0.2/24' > address.eth0",
+                       "rm issuer; first=0; SECONDS=100; up() { echo 999999999; }", "rm ask/ask.1"):
+            with self.subTest(change=change):
+                self.w("issuer", "ours")
+                self.w("net/eth0/carrier", "1")
+                self.w("address.eth0", "2: eth0 inet 192.168.2.77/24\n")
+                events = self.turns('[ "$round" != 2 ] || { ' + change + '; }')
+                self.assertIn("stop kiwi-pc-ssh@192.168.2.77.service", events)
+                if "10.0.0.2" in change:
+                    self.assertIn("start kiwi-pc-ssh@10.0.0.2.service", events)
+
+    def test_dead_listener_restarts(self):
+        self.ssh_image()
+        self.w("issuer", "ours")
+        self.w("bin/systemctl", self.read("bin/systemctl") + '[ "$1" != is-active ]\n')
+        for how, started in (("nm", "start kiwi-pc-ssh@"), ("lan", "dropbear -F")):
+            with self.subTest(how=how):
+                self.how = how
+                self.assertEqual(self.turns().count(started), 3)
+
+    def test_disk_identifiers(self):
+        self.ssh_image()
+        self.w("issuer", "ours")
+        for kind in ("PARTUUID", "LABEL", "UUID"):
+            with self.subTest(kind=kind):
+                self.w("boot/root", "/dev/disk/by-" + kind.lower() + "/root\n")
+                self.w("ask/ask.1", "Id=cryptsetup:" + kind + "=root\n")
+                self.assertIn("start kiwi-pc-ssh@", self.turns())
+
+    def test_another_disk_question_cannot_keep_ssh_open(self):
+        self.ssh_image()
+        self.w("issuer", "ours")
+        events = self.turns('[ "$round" != 2 ] || echo Id=cryptsetup:/dev/other > ask/ask.1')
+        self.assertIn("stop kiwi-pc-ssh@192.168.2.77.service", events)
+        self.assertNotIn("start kiwi-pc-ssh@", self.turns())
+
+    def test_disconnect_stops_ssh_before_another_network_wait(self):
+        self.ssh_image()
+        self.w("issuer", "ours")
+        events = self.turns('''first=1
+if [ "$round" = 2 ]; then
+    echo "pause $pause" >> said
+    echo 0 > net/eth0/carrier
+    network() { echo "network" >> said; return 1; }
+fi''')
+        self.assertIn("pause 1", events)
+        self.assertLess(events.index("stop kiwi-pc-ssh@"), events.index("network"))
+
+    def test_ssh_rechecks_a_replugged_cable_even_with_the_same_address(self):
+        self.ssh_image()
+        self.w("issuer", "ours")
+        self.w("net/eth0/carrier_down_count", "0")
+        events = self.turns('[ "$round" != 2 ] || { rm issuer; echo 1 > net/eth0/carrier_down_count; }')
+        self.assertEqual(events.count("start kiwi-pc-ssh@"), 1)
+        self.assertEqual(events.count("stop kiwi-pc-ssh@"), 1)
+
+    def test_ssh_never_on_phone_wifi_or_wildcard(self):
+        self.ssh_image(driver="cdc_ncm")
+        self.w("issuer", "ours")
+        self.assertNotIn("kiwi-pc-ssh@", self.turns())
+        os.remove(self.t + "/net/eth0/device/driver")
+        os.mkdir(self.t + "/net/eth0/phy80211")
+        self.assertNotIn("kiwi-pc-ssh@", self.turns())
+        os.rmdir(self.t + "/net/eth0/phy80211")
+        self.how = "phone"
+        self.assertNotIn("dropbear", self.turns())
+        self.how = "lan"
+        self.assertIn("-p 192.168.2.77:2222 -s -j -k", self.turns())
+        for address in ("0.0.0.0", "255.255.255.255", "127.0.0.1", "10.1.1.256"):
+            self.w("address.eth0", f"2: eth0 inet {address}/0\n")
+            self.assertNotIn("dropbear -F", self.turns())
+
     def test_away_it_asks_for_the_second_slot_alone_and_answers(self):
         self.ask()
         self.w("route", "default via 10.0.0.1\n")
@@ -346,7 +538,7 @@ class TestTheLoop(unittest.TestCase):
 
 class TestTheScripts(unittest.TestCase):
     def test_they_are_clean(self):
-        expected = {"LOOP": ("while sleep", "clevis_luks_unlock_device_by_slot", "network || continue", 'which "$d"', 'try "$d" "$s"'),
+        expected = {"LOOP": ("while sleep", "clevis_luks_unlock_device_by_slot", "network; available=$?; ssh_turn", 'which "$d"', 'try "$d" "$s"'),
                     "DHCP": ("ip addr add", "route replace default"), "CARD": ("ip link set", "netns"),
                     "HOOK": ("manual_add_modules", "copy_exec", "copy_file"), "PREMOUNT": ("loop lan", "loop phone", "/card"),
                     "BOTTOM": ("phone.pid", "lan.pid", "kill", "ip addr flush")}
@@ -358,7 +550,7 @@ class TestTheScripts(unittest.TestCase):
                 self.assertIn(command, text, name)
             r = subprocess.run([shell, "-n"], input=text, text=True, capture_output=True)
             self.assertEqual((r.returncode, r.stderr), (0, ""), name)
-            self.assertNotIn("@", re.sub(r"\$[@{]|\"\$@\"|\[@\]", "", text.replace(awayboot.MARK, "")), name)
+            self.assertNotIn("@", re.sub(r"\$[@{]|\"\$@\"|\[@\]", "", text.replace(awayboot.MARK, "").replace("kiwi-pc-ssh@", "")), name)
             if shutil.which("shellcheck"):
                 r = subprocess.run(["shellcheck", "-S", "warning", "-e", "SC2154", "-s", shell, "-"], input=text, text=True, capture_output=True)
                 self.assertEqual(r.returncode, 0, name + ": " + r.stdout)

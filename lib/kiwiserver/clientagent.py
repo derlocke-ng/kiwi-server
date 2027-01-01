@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 import time
 
-from . import atrest, awayboot, luks, machineagent, unitsh, util
+from . import atrest, awayboot, luks, machineagent, pcboot, unitsh, util
 from .util import KiwiError
 
 DIR = "/etc/kiwi-client"
@@ -83,6 +83,7 @@ LIMIT = 64 * 1024
 # 76: says which Clevis policies its disk is bound to, so that the network takes an old Tang key out only once a new one opens the disk;
 # its boot system brings the network for its Tang servers; a slot of its own for away from home
 # 77: asks the required Tang servers before writing a replacement binding to the disk
+# 79: Boot SSH on the wired home network, with a trial image before updating the remaining kernels
 # 80: a managed desktop can give up network logins after checking local access
 VERSION = 80        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
@@ -187,6 +188,7 @@ echo "wg$k"
 echo "next$(awk '{printf " %%s", $4}' /var/lib/kiwi-client/vpn-next 2>/dev/null)"
 # which LUKS password its disk takes, the network's one or the one before (agent 27): a sum, not the password
 [ -s /var/lib/kiwi-client/disk.sum ] && echo "disk $(cut -c1-16 /var/lib/kiwi-client/disk.sum)"
+''' + pcboot.FACTS.replace("%", "%%") + r'''
 echo "agent %(version)s"
 '''
 
@@ -935,7 +937,8 @@ fits() {        # DEV POLICY [PROOF], once a key of the disk is proven: room for
     away_gone "$1" || return "$rc"
     tang_fits "$1" "$2"
 }
-''' + awayboot.SH.strip("\n").replace("%", "%%") + r'''
+''' + (awayboot.SH + pcboot.SH).strip("\n").replace("%", "%%") + r'''
+if [ "${1:-}" = boot-ssh ]; then pc_reconcile; exit; fi
 if [ "${1:-}" = prove-disk ]; then
     [ "$(id -u)" = 0 ] || { echo "Run sudo kiwi-client-agent prove-disk on this computer." >&2; exit 2; }
 fi
@@ -1138,6 +1141,7 @@ if [ "${1:-}" = leave ]; then
     if [ "$choice" = keep ]; then
         mkdir -p -m 0700 "$lg" && : > "$lg/retry" && sync -f "$lg" || exit 1
     fi
+    pc_leave || { echo "Boot SSH is still being removed, so the agent will stay installed until you run leave again." >&2; exit 1; }
     away_boot off || { echo "The boot system could not be updated. Run leave again after fixing it." >&2; exit 1; }
     if [ -s "$st/away.slot" ] || [ -s "$st/away.rollback" ]; then
         [ -n "$dev" ] && away_gone "$dev" || { echo "The disk still has its binding for away from home. The agent stays installed." >&2; exit 1; }
@@ -3155,7 +3159,7 @@ browsers() {    # CA-FILE PROFILE: the network's CA for Firefox, which has a lis
     done
 }
 apply() {       # PROFILE: the network's CA into the system's trust, the VPN as a NetworkManager connection
-    local p=$1 ca f upd policy more
+    local p=$1 ca f upd policy more vpn
     ca=$(sed -n 's/^ca //p' "$p" | base64 -d 2>/dev/null)
     if [ -n "$ca" ]; then
         if [ -d /etc/pki/ca-trust/source/anchors ]; then f=/etc/pki/ca-trust/source/anchors/kiwi-$NETWORK.pem; upd=update-ca-trust
@@ -3196,6 +3200,10 @@ apply() {       # PROFILE: the network's CA into the system's trust, the VPN as 
     # its VPN, one at a time with Auto-connect's watch: both change the masters' connections (review of 18 Dec 2026)
     mkdir -m 0700 "$wst" 2>/dev/null
     ( flock -w 30 7 || say "its VPN waited 30 s for Auto-connect's watch, and is set up all the same"; vpn_part "$p" ) 7>"$wst/lock"
+    vpn=$?
+    # Last, whatever became of the VPN: a boot image takes minutes, and one that cannot be built holds nothing else up
+    pc_profile "$p" || return 1
+    return "$vpn"
 }
 peer_key() {    # CONNECTION: the WireGuard key of its master as NetworkManager has it now (wg_next may have turned it), or nothing
     local kf; kf=$(nmcli -t -f NAME,FILENAME connection show 2>/dev/null | awk -F: -v n="$1" '$1 == n {print $2; exit}')
@@ -3721,6 +3729,7 @@ if [ -s "$st/away.slot" ] && { away_image || [ -e "$st/boot.failed" ] || [ -e "$
     dev=$(luks)
     [ -n "$dev" ] && away_gone "$dev" || disksay "The disk still has its binding for away from home."
 fi
+pc_reporting=yes
 d="$d" timeout 45 bash "$d/facts.sh" > "$body" 2>/dev/null
 echo >> "$body" || exit 1
 # Only those results that went with this report can go once the control node answers.
@@ -3924,6 +3933,7 @@ if [ "$out" = 200 ]; then
 fi
 apps_job
 ks_job
+pc_job
 '''
 SERVICE = ("[Unit]\nDescription=kiwi-server: tell the network's control node how this computer is\n"
            "After=network-online.target\n\n[Service]\nType=oneshot\nExecStart=%s\n" % SCRIPT_PATH)
@@ -4282,11 +4292,19 @@ def parse(text):
     """A report's facts: {box, os, os_id, kernel, uptime, hostname, vpn: [(link, address)], route,
     crypt, clevis, updates, agent, exit, exit_via, exit_gateway, auto_connect, killswitch, network_mode, network_choice, ca, wg, next}."""
     out = {"vpn": []}
+    seen_ssh = set()
 
     def plain(v):               # free text without control characters: it is printed as it came, in a terminal too
         return re.sub(r"[\x00-\x1f\x7f-\x9f]", "", v)
     for line in (text or "").splitlines():
         k, _sp, v = line.partition(" ")
+        if k in pcboot.REPORT:
+            if k in seen_ssh or not re.fullmatch(pcboot.REPORT[k], v):
+                out.pop(k, None)
+            else:
+                out[k] = v
+            seen_ssh.add(k)
+            continue
         v = v.strip()
         if k == "vpn":
             link, _sp, addr = plain(v).partition(" ")

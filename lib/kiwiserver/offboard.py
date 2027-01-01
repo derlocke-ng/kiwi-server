@@ -740,8 +740,11 @@ class Offboarding:
                         self.c.withdraw_invites_of(what)
                         if what in dict(self.c.controllers()):
                             self.c.remove(what, rec["by"])
-                    elif what in self.c.devices() or self.c.left_on(what):      # (still on a master that was away)
-                        self.c.remove_device(what, rec["by"])
+                    else:
+                        if self.c.has_pc(what):
+                            self.c.offboard_pc(what, rec["by"])
+                        if what in self.c.devices() or self.c.left_on(what):      # (still on a master that was away)
+                            self.c.remove_device(what, rec["by"])
                 self._step(rec["name"], s["key"], state="ok", at=int(self.c.clock()), error="")
             except (KiwiError, OSError, ValueError) as e:
                 self._step(rec["name"], s["key"], only="waiting", state="failed", at=int(self.c.clock()), error=str(e)[:300])

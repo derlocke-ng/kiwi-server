@@ -6777,7 +6777,7 @@ def make_app(control: Control):
             return JSONResponse({"error": "there is no desktop called %s" % name}, status_code=404)
         return JSONResponse(desk_settings_json(name), headers={"Cache-Control": "no-store"})
 
-    DESK_KEYS = ("managed", "tunnel", "tunnel_choice", "rings", "apps", "auto_connect")
+    DESK_KEYS = ("managed", "tunnel", "tunnel_choice", "rings", "apps", "auto_connect", "boot_ssh")
 
     @app.put("/api/desktops/{name}/settings")
     async def api_desktop_settings_put(request: Request, name: str):
@@ -6798,6 +6798,8 @@ def make_app(control: Control):
         wrong = {k: "There is no such setting." for k in body if k not in DESK_KEYS}
         if "managed" in body and not isinstance(body["managed"], bool):
             wrong["managed"] = "true or false"
+        if "boot_ssh" in body and not isinstance(body["boot_ssh"], bool):
+            wrong["boot_ssh"] = "Use true or false for Boot SSH."
         if "auto_connect" in body and not isinstance(body["auto_connect"], bool):
             wrong["auto_connect"] = "true or false"
         if "tunnel" in body and not isinstance(body["tunnel"], str):
@@ -6810,7 +6812,7 @@ def make_app(control: Control):
             wrong["apps"] = "a list of Flatpak app ids, like org.mozilla.firefox"
         if wrong:
             return JSONResponse({"error": next(iter(wrong.values())), "wrong": wrong}, status_code=400)
-        changes = {k: body[k] for k in ("managed", "rings", "apps") if k in body}
+        changes = {k: body[k] for k in ("managed", "rings", "apps", "boot_ssh") if k in body}
         if "tunnel" in body:
             changes["tunnel"] = body["tunnel"].strip()
         if "tunnel_choice" in body:
@@ -8823,16 +8825,16 @@ def make_app(control: Control):
         h = request.headers
         name = h.get("x-kiwi-client") or ""
         async with in_order(name, "client:"):
-            return await client_reported(name, h, body)
+            return await client_reported(name, h, body, address(request))
 
-    async def client_reported(name, h, body):
+    async def client_reported(name, h, body, source):
         if control.charge.holds():          # the other control node may have taken over while this one waited its turn
             return JSONResponse({"error": "waiting for the control node"}, status_code=503)
         held = h.get("x-kiwi-answers") or ""
         why = await run_in_threadpool(control.client_report, name, h.get("x-kiwi-time") or "", held, h.get("x-kiwi-sign") or "", body)
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
-        await run_in_threadpool(control.client_at, name, h.get("host"))
+        await run_in_threadpool(control.client_at, name, h.get("host"), source=source if b"boot_ssh " in body else "")
         if control.charge.holds():
             return JSONResponse({"error": "waiting for the control node"}, status_code=503)
         if h.get("x-kiwi-orders") == "1":
@@ -8850,7 +8852,9 @@ def make_app(control: Control):
         h = request.headers
         if not await run_in_threadpool(control.first_try, address(request), True):
             return PlainTextResponse("too many tries from here: again in a minute", status_code=429, headers={"Retry-After": "60"})
-        why = await run_in_threadpool(control.client_enrol, h.get("x-kiwi-client") or "", body, h.get("x-kiwi-sign") or "")
+        name = h.get("x-kiwi-client") or ""
+        async with in_order(name, "client:"):       # (a report signed with the key before, under way, writes nothing after it)
+            why = await run_in_threadpool(control.client_enrol, name, body, h.get("x-kiwi-sign") or "")
         if why:
             return PlainTextResponse(why + "\n", status_code=410 if why == clientagentmod.CODE_USED else
                                      503 if "locked" in why or "now" in why else 400)

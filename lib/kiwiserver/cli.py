@@ -11871,7 +11871,7 @@ def _enroll_one(args, pushes=None, messages=None):
         print(qrmod.text_blocks(text))
 
 
-DESK_SET = ("managed", "tunnel", "tunnel_choice", "rings", "apps", "auto_connect") + formmod.DESK_INSTALL
+DESK_SET = ("managed", "tunnel", "tunnel_choice", "rings", "apps", "auto_connect", "boot_ssh") + formmod.DESK_INSTALL
 
 
 def desk_values(pairs, password=None):
@@ -11890,7 +11890,7 @@ def desk_values(pairs, password=None):
             raise KiwiError("a desktop has no setting %s (there is: %s)" % (k, ", ".join(DESK_SET)))
         if k in settings or k in install:
             raise KiwiError("%s is given twice" % k)
-        if k in ("managed", "tunnel_choice", "auto_connect"):
+        if k in ("managed", "tunnel_choice", "auto_connect", "boot_ssh"):
             if v not in ("yes", "no"):
                 raise KiwiError("%s=yes or %s=no" % (k, k))
             settings[k] = v == "yes"
@@ -11946,7 +11946,7 @@ def desk_set(args, fleet, name, have):
     if settings:
         block = machtable.desk_settings(block, network_rings=machtable.rings_of(data), managed=settings.get("managed"),
                                         tunnel=settings.get("tunnel"), choice=settings.get("tunnel_choice"), rings=settings.get("rings"), apps=settings.get("apps"),
-                                        auto=settings.get("auto_connect"))
+                                        auto=settings.get("auto_connect"), boot_ssh=settings.get("boot_ssh"))
     if install:
         wifi = install.get("wifi")
         if wifi and not wifi.get("password"):       # (its name again with no password: the one it has, as on the page)
@@ -16943,9 +16943,40 @@ def self_unlock(args, fleet):
     util.say("%s: Self-unlock until %s, for one reboot. %s" % (h.name, util.at(until), selfunlock.INFO))
 
 
+def set_boot_ssh(fleet, name, value):
+    """The same settings and checks as the two Disk forms."""
+    from . import clientagent, controlsync, unlockset
+    if name in fleet.hosts:
+        groups = formmod.groups({}, [], fleet.raw, name)
+        typed = unlockset.typed(groups, name, "ssh", value)
+        body = {"host": name, "values": typed}
+        path, block = ("hosts", name, "unlock"), dict((fleet.raw["hosts"][name] or {}).get("unlock") or {})
+        block["ssh"] = value == "on"
+    elif name in clientagent.names(fleet):
+        body = {"desktop": name, "settings": {"boot_ssh": value == "on"}}
+        path = ("clients", name)
+        block = machtable.desk_settings(clientagent.names(fleet)[name], **body["settings"])
+    else:
+        raise KiwiError("Choose a machine or PC in this network.")
+    if to_control_node(fleet.dir):
+        got = controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.settings_api(fleet.dir, [body]))
+        if got["error"]:
+            raise KiwiError(got["error"])
+    else:
+        text = fleettext.change(util.read_text(fleet.path), path, block)
+        if not text:
+            raise KiwiError("The Boot SSH setting could not be saved.")
+        _write_checked(fleet, text)
+    util.say("Boot SSH is set to %s for %s." % (value, name))
+
+
 def cmd_unlock(args):
     """A machine waiting at boot for a ring it cannot reach by itself: forward the ring in."""
     fleet, roles, ms = load(args)
+    if getattr(args, "boot_ssh", None):
+        if not args.host or args.more:
+            raise KiwiError("Choose one machine or PC for Boot SSH.")
+        return set_boot_ssh(fleet, args.host, args.boot_ssh)
     if getattr(args, "restart_window", False):
         h = fleet.hosts.get(args.host)
         until = unlock.restart_until(fleet_state(fleet), args.host, fleet)
@@ -17214,7 +17245,13 @@ def unlock_groups(fleet, roles, ms):
         return [], []
     times = tangkeys.group_times(fleet)
     aways = awaymod.shown_now(awaymod.shown(fleet, servers), awaymod.times(fleet), tangkeys.paused(fleet)) if awaymod.parts(servers) else {}
-    return unlock.groups_now(rows, times), unlock.pcs_now(pcs, times, {n: {"away": a} for n, a in aways.items()})
+    from . import clientagent
+    folder = os.environ.get("KIWI_AGENT_REPORTS")
+    said = {r["name"]: r for r in clientagent.rows(folder, tangkeys.clients(fleet))} if folder else {}
+    unlock.pc_removals(fleet, said.values())
+    for n, a in aways.items():
+        said.setdefault(n, {})["away"] = a
+    return unlock.groups_now(rows, times), unlock.pcs_now(pcs, times, said)
 
 
 def group_hours(text):
@@ -17387,7 +17424,7 @@ def unlock_by_control(fleet, names, args):
     a port, one Tang server, minutes, without tunnels, the LUKS password by hand), and not while the control node does not
     answer: then from here, and said."""
     from . import controlsync
-    if any(getattr(args, k, None) for k in ("manual", "address", "port", "ring", "minutes", "planned", "no_tunnel")) \
+    if any(getattr(args, k, None) for k in ("manual", "address", "port", "ring", "minutes", "planned", "no_tunnel", "no_emergency")) \
             or not to_control_node(fleet.dir):
         return False
     control = agentmod.control_host(fleet)
@@ -17397,6 +17434,9 @@ def unlock_by_control(fleet, names, args):
         if controlsync.run_api(fleet.dir, os.path.basename(fleet.path), "unlock", names, bare=True):
             return True
     except (KiwiError, OSError) as e:
+        if any(n not in fleet.hosts for n in names):
+            util.warn("The control node does not answer. This computer tries to unlock the disk without an audit entry.")
+            return False
         util.warn("the control node does not answer (%s): unlocked from here, without an entry in its audit log"
                   % str(e).splitlines()[-1][:120])
         return False
@@ -17503,7 +17543,7 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
     from . import tangkeys
     have = tangkeys.clients(fleet)      # (none of the machines among them)
     pcs = [n for n in dict.fromkeys(names or ()) if n in have]
-    if pcs:                         # (a PC or laptop with Kiwi Agent: its Tang servers alone, after the machines they run on)
+    if pcs:                         # (a PC or laptop with Kiwi Agent: after the machines that run its Tang servers)
         if planned or ring or address or port:
             raise KiwiError("%s: its Tang servers unlock it, nothing else can be named for a PC" % pcs[0])
         names = [n for n in names if n not in pcs]
@@ -17511,7 +17551,13 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
     failed = []
     for name in unlock_order(fleet, list(hosts)) + pcs:
         if name in pcs:
-            if not unlock_pc(fleet, servers, name, minutes, person):
+            try:
+                if not unlock_pc(fleet, servers, name, minutes, person and not restart):
+                    failed.append(name)
+            except KiwiError as e:
+                if len(hosts) + len(pcs) == 1:
+                    raise
+                util.warn(str(e))
                 failed.append(name)
             continue
         h = hosts[name]
@@ -17597,20 +17643,70 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
 
 
 def unlock_pc(fleet, servers, name, minutes=None, person=True):
-    """Unlock disk of a PC or laptop with Kiwi Agent: its Tang servers answer for it for its minutes, with its emergency key. It has no
-    Boot SSH, so nothing is sent to it: while they are silent its LUKS password opens it at its screen. True when one was told."""
-    from . import tangkeys
-    u = tangkeys.clients(fleet)[name].get("unlock")
-    u = u if isinstance(u, dict) else {}
-    if not u.get("rings"):
+    """Unlock disk of a PC: its Tang servers first. Only a person's press can send the password, once. A later report confirms the opening,
+    even if it arrives during the Tang call. A PC that its Tang servers were told of and that is silent on SSH is most likely off: they
+    open it at its next start, as for one without Boot SSH, so that is no failure."""
+    from . import clientagent, pcboot, tangkeys
+    block = tangkeys.clients(fleet)[name]
+    u = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
+    folder = os.environ.get("KIWI_AGENT_REPORTS")
+    facts, granted = {}, False
+    if person and folder and pcboot.setting(block) and clientagent.disk_by_network(block):
+        path = clientagent.report_path(folder, name)
+        try:
+            before = os.stat(path)
+            facts = clientagent.parse(clientagent.read_report(path))
+        except OSError:
+            pass
+    ssh = facts.get("boot_ssh") in ("installed", "on") and facts.get("crypt") != 0
+    if u.get("rings"):
+        mins = max(1, min(int(minutes or u.get("minutes") or 5), 1440))
+        until = time.time() + mins * 60
+        granted = bool(tangkeys.let(fleet, servers, [name], mins, person=person).get(name))
+        if granted:
+            util.say("%s unlocks now if it waits, or at its next start, until %s" % (name, util.at(until)))
+        if ssh:
+            where = {}
+            tang_asked(folder, where)
+            if where.get(name) and all(r.endswith("-public") for r in where[name]):
+                return granted
+        elif granted:
+            return True
+        else:
+            util.warn("%s: none of its Tang servers could be told: its LUKS password at its screen" % name)
+            return False
+    elif not ssh:
         util.warn("%s has no Tang server: its LUKS password at its screen" % name)
         return False
-    mins = max(1, min(int(minutes or u.get("minutes") or 5), 1440))
-    until = time.time() + mins * 60
-    if not tangkeys.let(fleet, servers, [name], mins, person=person).get(name):
-        util.warn("%s: none of its Tang servers could be told: its LUKS password at its screen" % name)
+
+    def reported(seconds):
+        for second in range(seconds + 1):
+            if second:
+                time.sleep(1)
+            try:
+                now = os.stat(path)
+                if now.st_ino != before.st_ino or now.st_mtime_ns > before.st_mtime_ns:
+                    util.say("%s is unlocked. Kiwi Agent has reported." % name)
+                    return True
+            except OSError:
+                raise KiwiError("The PC's last report is missing.") from None
         return False
-    util.say("%s unlocks now if it waits, or at its next start, until %s" % (name, util.at(until)))
+
+    if reported(20 if u.get("rings") else 0):
+        return True
+    if u.get("rings"):
+        # An admin can switch it off or remove the PC while Tang answers.
+        fleet = config.Fleet.load(fleet.path)
+        block = tangkeys.clients(fleet).get(name)
+        if not pcboot.setting(block) or not clientagent.disk_by_network(block):
+            return granted
+    why, asked = unlock.send_pc_password(fleet, name, facts, folder)
+    # (also after a failure: the boot server can close its connection as the PC starts, and a PC that runs reports within its minute)
+    if reported(120 if not why else 70 if asked and time.time() - before.st_mtime < 120 else 0):
+        return True
+    if why and not granted:
+        raise KiwiError(why)
+    util.warn(why or "%s has not reported yet. Check its screen." % name)
     return True
 
 
@@ -19336,7 +19432,7 @@ def build_parser():
     s.add_argument("name", nargs="?", help="the desktop: a person's computer with Kiwi Agent (lowercase letters, digits, hyphens)")
     s.add_argument("values", nargs="*", metavar="KEY=VALUE",
                    help="set: its settings, as its Settings on the control page: managed=yes|no, tunnel=full|split|off, tunnel_choice=yes|no, auto_connect=yes|no, "
-                        "rings=home,away, apps=org.mozilla.firefox,… (a managed desktop's, from Flathub), and how it is installed: system, keymap, timezone, lang, disk, disk_key=network|own, "
+                        "rings=home,away, boot_ssh=yes|no, apps=org.mozilla.firefox,… (a managed desktop's, from Flathub), and how it is installed: system, keymap, timezone, lang, disk, disk_key=network|own, "
                         "network=dhcp or ADDRESS/PREFIX,GATEWAY[,DNS…], wifi=NAME (its password on stdin), admin_key; "
                         "an empty value puts it back to its default")
     s.add_argument("--away", action="store_true", help=argparse.SUPPRESS)       # policy: the one for away from home
@@ -19805,6 +19901,7 @@ def build_parser():
     s.add_argument("host", nargs="?", metavar="machine", help="a machine, PC or laptop; none: Disk unlock, which Tang servers unlock which machine (new name: nbde)")
     s.add_argument("more", nargs="*", metavar="machine", help="more machines: unlocked in the order they need each other")
     s.add_argument("--all", action="store_true", help="Unlock all: every machine that waits at boot now")
+    s.add_argument("--boot-ssh", choices=("on", "off"), help="Set Boot SSH for one machine, PC or laptop.")
     s.add_argument("--at-boot", choices=("automatic", "planned", "on-demand"),
                    help="At boot of these machines and PCs, or the network's: unlocked without a person after every restart, after "
                         "planned ones, or never")

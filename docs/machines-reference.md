@@ -1107,6 +1107,9 @@ If another computer answers, nothing changes.
 
 ```bash
 kiwi-server desktop set fleet.yaml office-1 managed=yes tunnel=split tunnel_choice=yes rings=home
+kiwi-server desktop set fleet.yaml office-1 boot_ssh=yes
+kiwi-server unlock fleet.yaml office-1 --boot-ssh on
+kiwi-server unlock fleet.yaml office-1
 kiwi-server desktop set fleet.yaml office-1 keymap=de network=192.168.1.40/24,192.168.1.1 wifi=Office
 ```
 
@@ -1331,8 +1334,18 @@ For a user-set LUKS password, run `sudo kiwi-client-agent bind` on the desktop a
 the password. The machine agent then updates the binding when the Tang servers or their
 keys change and removes it when you turn network unlock off. The LUKS password still works.
 
-Everything it sends and gets is signed with a signing key of its own. Nothing listens on the
-desktop.
+The agent signs its reports and checks the signature on each profile.
+
+**Boot SSH** is off by default. An admin can switch it on under *Settings → Disk* for an encrypted PC with Kiwi Agent 79 or later.
+Use `desktop set` with `boot_ssh=yes` or `boot_ssh=no`. The switch sets `clients.NAME.unlock.ssh` to `true` or removes it.
+The command `unlock FLEET NAME --boot-ssh on` or `--boot-ssh off` also works for a server.
+The PC uses the new boot image at its next restart.
+
+At home, connect the PC by cable. Press **Unlock disk** when the PC asks for its LUKS password.
+The control node lets Tang answer first. If the PC still waits after 20 seconds, it tries SSH once.
+Without a Tang server it tries SSH at once. Only the boot system listens for the password.
+The control node needs the PC's LUKS password and checks its SSH host key.
+The PC's next report confirms that its disk is open. The field `pcs[].boot_ssh` in `unlock --porcelain` gives the state.
 
 ### The tunnel
 

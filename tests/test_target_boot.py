@@ -75,7 +75,7 @@ class TargetBoot(unittest.TestCase):
 
     def test_away_boot_files(self):
         from kiwiserver import awayboot
-        self.assertEqual(hashlib.sha256(awayboot.LOOP.encode()).hexdigest(),
+        self.assertEqual(hashlib.sha256(awayboot.PLAIN_LOOP.encode()).hexdigest(),
                          "0c88ce64d5886cc7c97c36757af67d8273f2382c4877bff4fcb718ab90bb17c9")
         self.assertEqual(awayboot.SUM, "76b9ed0353c5d558")
 

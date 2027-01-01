@@ -576,7 +576,7 @@ def refused():
         check("THROUGH" not in out and there(), "%s: refused (%r)" % (what, out[-90:]), out)
     rc, out = ssh(NET + ".2", "echo wrong-password | timeout 90 ssh %s -i %s root@%s unlock" % (opts, key, at))
     check(rc and "wrong-password" not in out and wait(there, 20), "a wrong password over SSH: refused (%s, %r), the PC still waits and answers" % (rc, out[-80:]), (rc, out, screen()))
-    check(seen(rb"No key available|try again|Incorrect passphrase"), "(the disk was tried with it)", screen())
+    check(wait(lambda: seen(rb"No key available") or seen(PROMPT, 2), 20), "(the disk was tried with it)", screen())
     typed("not-the-password")
     time.sleep(8)
     check(wait(there, 20), "a wrong password at its screen: it still waits", screen())

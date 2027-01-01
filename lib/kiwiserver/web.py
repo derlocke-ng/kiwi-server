@@ -3103,7 +3103,7 @@ def make_app(control: Control):
         from . import power as powermod
         said = powermod.words(action, master=m.get("role") == "master", control="control" in (m.get("modules") or []),
                               opens=m.get("opens") or "", ssh=bool(m.get("unlock_ssh")), wake=uimod.wake_of(m),
-                              rented=bool(m.get("provider")), self_unlock=self_unlock)
+                              rented=bool(m.get("provider")), self_unlock=self_unlock, sends=bool(m.get("unlock_sent")))
         return "%s %s%s? %s" % ("Reboot" if action == "restart" else "Power off", m.get("name") or "it",
                                 " with self-unlock" if self_unlock else "", " ".join(said))
     env.globals.update(power_ask=power_ask, system=systems.get)
@@ -4120,7 +4120,7 @@ def make_app(control: Control):
                         "again": h["name"] in again and h.get("phase") in ("enroll", "build", "install"), "wol": bool(h.get("wol")),
                         "wake": h.get("wake") if isinstance(h.get("wake"), dict) else None,       # (Power on as it last said: wake.able)
                         "opens": h.get("opens") or "", "unlock_ssh": bool(h.get("unlock_ssh")), "luks_kept": bool(h.get("luks_kept")),
-                        "at_boot": h.get("at_boot") or "",
+                        "unlock_sent": bool(h.get("unlock_sent")), "at_boot": h.get("at_boot") or "",
                         "luks_disk": bool(h.get("luks_disk")), "luks_waits": bool(h.get("luks_waits")),
                         "over_vpn": bool(h.get("over_vpn")) and h.get("role") != "master", "control_url": h.get("control_url") or "",
                         "locked": bool((s or {}).get("locked")), "stage": (s or {}).get("stage") or "",

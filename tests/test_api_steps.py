@@ -145,6 +145,15 @@ class TestSteps(WebBase):
     def login(self):
         self.assertEqual(self.ask("/login", {"password": self.PW})[0], 303)
 
+    def test_reboot_asks_with_who_sends_the_password(self):
+        """A machine's page: after its Reboot the control node sends the LUKS password where it can, and the question says that."""
+        self.login()
+        for sent, want in ((True, "the control node sends it."), (False, "Unlock disk on its page sends it.")):
+            info = {"hosts": [row("sorbet", "master", "applied"), row("papaya", opens="by a person", unlock_ssh=True, unlock_sent=sent)]}
+            with self.subTest(sent=sent), patched(self.network(info)):
+                said = html.unescape(self.ask("/hosts/papaya")[1])
+                self.assertIn("Reboot papaya? It is away for a few minutes. Its disk waits for its LUKS password: " + want, said)
+
     def same_as_the_page(self, steps, home):
         shown = cards(home)
         self.assertEqual(sorted(shown), sorted(steps))                      # one step per card, no more

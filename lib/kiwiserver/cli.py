@@ -2724,7 +2724,7 @@ def cmd_list(args):
                      "wake": wakemod.able(h, cards.get(h.name)),
                      # how its disk opens at boot (unlock._way) and whether its LUKS password can be sent over SSH: what
                      # the Reboot and Power off questions say on every surface (power.words)
-                     "opens": disk_opens(fleet, h), "unlock_ssh": unlock.takes_password(h),
+                     "opens": disk_opens(fleet, h), "unlock_ssh": unlock.takes_password(h), "unlock_sent": _sends_password(h),
                      "at_boot": str((h.cfg.get("unlock") or {}).get("at_boot") or "automatic"),
                      # a LUKS password of it is in the network's secrets (yes or no, never the password): its Show button
                      "luks_kept": unlock._way(h) not in ("not encrypted", "in RAM") and bool(luks.shown_key(h)),
@@ -16697,11 +16697,15 @@ def _can_send_password(host, control):
             and (unlock.reached_at_boot(host, control) or any(via for _, _, via in unlock.ways_in(host))))
 
 
+def _sends_password(host):
+    """After a person's Reboot, does the control node send this machine's LUKS password by itself?"""
+    return unlock.ssh_only(host) and _can_send_password(host, agentmod.control_host(host.fleet))
+
+
 def _unlocking(args, host):
     """The control node's restart job already says when it will send the password."""
     return (args.action == "restart" and args.yes and not args.dry_run and not args.porcelain and not getattr(args, "no_unlock", False)
-            and bool(os.environ.get("KIWI_CONTROL_JOB")) and unlock.ssh_only(host)
-            and _can_send_password(host, agentmod.control_host(host.fleet)))
+            and bool(os.environ.get("KIWI_CONTROL_JOB")) and _sends_password(host))
 
 
 def reboot_several(args, fleet, roles, ms, hosts):

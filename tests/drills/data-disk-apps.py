@@ -292,12 +292,13 @@ def locked():
             dd.fleet_edit(lambda h, _d: h.__setitem__("debian", {"encrypt": True, "passphrase": dd.PW}))
         dd.keep(encrypted=True)
     name = dd.by_id("KIWIDATA3")
-    dd.fleet_edit(lambda h, _d: (h["mounts"].__setitem__(slice(None), [m + " plain" if "plain" not in m else m for m in h["mounts"]] + ["/dev/disk/by-id/%s /mnt/data3 xfs" % name]),
+    dd.fleet_edit(lambda h, _d: (h["mounts"].__setitem__(slice(None), [m + " plain" if "plain" not in m else m for m in h["mounts"] if "/mnt/data3" not in m] + ["/dev/disk/by-id/%s /mnt/data3 xfs" % name]),
                                  h["node"]["backup-server"].__setitem__("data_dir", "/mnt/data3/store")))
     rc, out = dd.apply()
     rc2, said = vm("cat /etc/kiwi-server/disks/table; lsblk -rno FSTYPE /dev/disk/by-id/%s | head -n 1" % name)
     check(rc == 0 and "crypto_LUKS" in said and "mnt/data3 file" in said and running() == sorted(APPS), "the store on an encrypted disk, its key in a file on the system disk", out[-800:] + said)
-    vm("echo kept > /mnt/data3/store/proof; sync; mv /etc/kiwi-server/disks/kiwi-data-mnt-data3.key /root/away.key")
+    key = vm("ls /etc/kiwi-server/disks/kiwi-data-*mnt-data3.key")[1]          # (CoreOS: var-mnt-data3)
+    check(vm("echo kept > /mnt/data3/store/proof; sync; mv %s /root/away.key" % key)[0] == 0, "its key is taken away", key)
     power_off()
     check(power_on() is not None, "started without that key")
     time.sleep(75)
@@ -305,7 +306,7 @@ def locked():
     check(running() == ["kn-nginx", "kn-paste"], "the backup server waits, the others run", running())
     untouched("/mnt/data3", "a minute after the start")
     no_clean_up("/mnt/data3", "/mnt/data3/store")
-    vm("mv /root/away.key /etc/kiwi-server/disks/kiwi-data-mnt-data3.key")
+    vm("mv /root/away.key %s" % key)
     comes_back(time.time(), APPS, "/mnt/data3/store/proof")
 
 

@@ -113,7 +113,19 @@ elif what == "unlock":
     # (the command that the control node's own job runs for Unlock disk)
     began, seen = time.time(), subprocess.Popen(["tcpdump", "-l", "-n", "-tt", "-i", "any", "tcp[tcpflags] & (tcp-syn|tcp-ack) == tcp-syn and dst port 2222"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     time.sleep(1)
-    r = subprocess.run(["/root/kiwi/bin/kiwi-server", "unlock", PATH, NAME, *args], env=dict(os.environ, KIWI_AGENT_REPORTS=REPORTS), capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    with open("/root/ssh.said", "w"): pass
+    # (that command; how its ssh ended is written down beside it)
+    r = subprocess.run([sys.executable, "-c", """import sys
+sys.path.insert(0, "/root/kiwi/lib")
+from kiwiserver import cli, unlock
+send = unlock._send_password
+def heard(host, runner, argv, key):
+    got = send(host, runner, argv, key)
+    with open("/root/ssh.said", "a") as f:
+        print(got.returncode, repr((got.stdout + got.stderr).replace(key.encode(), b"***")), file=f)
+    return got
+unlock._send_password = heard
+sys.exit(cli.main(sys.argv[1:]))""", "unlock", PATH, NAME, *args], env=dict(os.environ, KIWI_AGENT_REPORTS=REPORTS, KIWI_SERVER_HOME="/root/kiwi"), capture_output=True, text=True, stdin=subprocess.DEVNULL)
     took = time.time() - began - 1
     time.sleep(1)
     seen.terminate()
@@ -121,7 +133,7 @@ elif what == "unlock":
     for ln in seen.stdout:
         if " > " in ln:
             first.setdefault(re.search(r"IP6? (\S+) >", ln).group(1), round(float(ln.split()[0]) - began - 1, 1))
-    print(json.dumps({"rc": r.returncode, "took": round(took, 1), "said": (r.stdout + r.stderr).strip()[-700:], "ssh": sorted(first.values())}))
+    print(json.dumps({"rc": r.returncode, "took": round(took, 1), "said": (r.stdout + r.stderr).strip()[-700:], "ssh": sorted(first.values()), "ended": util.read_text("/root/ssh.said").strip()[-400:]}))
 elif what == "identity":
     print(unlock.pc_identity(config.Fleet.load(PATH), NAME))
 '''
@@ -400,6 +412,8 @@ def unlock(*args, timeout=600):
     rc, out = home("unlock", *args, timeout=timeout)
     got = json.loads(out.splitlines()[-1]) if rc == 0 else {"rc": rc, "said": out, "ssh": [], "took": 0}
     say("      unlock: rc %s after %s s, SSH at %s: %s" % (got["rc"], got["took"], got["ssh"], got["said"].replace("\n", " | ")[-300:]))
+    if got.get("ended"):
+        say("      its ssh: " + got["ended"])
     return got
 
 
@@ -484,7 +498,7 @@ def on_():
         check(waits()[0], "it answers on port 2222")
         typed()
         opens("the LUKS password typed at its screen opens it while the SSH server runs")
-        left = pc("pgrep -ax dropbear; pgrep -af 'sleep 900|kiwi-away/loop'; ss -Hltn sport = :2222")[1]
+        left = pc("ps -eo args | grep -E '^(dropbear|/usr/sbin/dropbear|sleep 900|.*kiwi-away/loop|.*sshd.*kiwi-boot)' | grep -v grep; ss -Hltn sport = :2222")[1]
         check(not listens() and not left, "its running system has nothing left of the boot system's SSH server, port 2222 is closed", left or listens())
     power_off()
     if power_on("with Boot SSH, no cable", cable=False):

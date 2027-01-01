@@ -1822,7 +1822,7 @@ class TestDiskPolicyIsSteady(unittest.TestCase):
         fleet = FakeFleet({"desk": {"unlock": {"rings": ["infra"]}}})
         fleet.defaults, fleet.dir = {}, "."
         fleet.resolve_path = lambda path: path
-        c = mock.Mock()
+        c = mock.Mock(fleet_dir=fleet.dir)
         c._read_once.side_effect = lambda name, make, **kw: make()
         with mock.patch("kiwiserver.config.Fleet.load", return_value=fleet), mock.patch("kiwiserver.federation.partners", return_value={}), \
                 mock.patch.object(machineagent, "url", return_value=""), mock.patch.object(machineagent, "addresses", return_value=[]):

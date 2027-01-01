@@ -2012,7 +2012,7 @@ step_public() {
 pc_hook() {     # before|after SLOT
     pc "printf '%s\n' '#!/bin/bash' 'read -r at old 2>/dev/null < /run/cut-here || exec /usr/bin/clevis \"\$@\"' \
         'if [[ \"\$* \" == \"luks unbind \"*\" -s \$old \"* ]]; then [ \$at = before ] || /usr/bin/clevis \"\$@\" </dev/null; : > /run/at-cut; sleep 3000; fi' \
-        'exec /usr/bin/clevis \"\$@\"' > /usr/local/bin/clevis; chmod 0755 /usr/local/bin/clevis; echo '$1 $2' > /run/cut-here"; }
+        'exec /usr/bin/clevis \"\$@\"' > /usr/local/sbin/clevis; chmod 0755 /usr/local/sbin/clevis; echo '$1 $2' > /run/cut-here"; }
 step_public_cut() {
     say "== A power cut while the binding for away from home is replaced"
     local ON_CTL=1 M=$PC PORT at o s k old
@@ -2032,7 +2032,7 @@ step_public_cut() {
         s=$(within 900 pc_finished_at home-public "$k"); check $? "the key before is gone at the public part ($s)"
         home_port shut; pc_cut; s=$(opens 200); check $? "away from home it opens by itself ($s, $(pc_by))"; home_port open
     done
-    pc "rm -f /usr/local/bin/clevis"
+    pc "rm -f /usr/local/sbin/clevis"
     kiwi unlock "$L/fleet.yaml" $P-pc --away off 2>&1 | tail -n 1 | command cut -c1-160; s=$(within 300 pc_one_slot); check $? "Off: one binding is left ($s): $(pc_slots)"
     kiwi ring "$L/fleet.yaml" home private >/dev/null 2>&1; pc_cut; s=$(opens 120); check $? "at home it opens by itself ($s)"
 }

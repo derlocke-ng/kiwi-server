@@ -335,7 +335,7 @@ The `tang` app on one node runs a *Tang server*. Another machine's `unlock:` blo
 - **Boot SSH** lets Kiwi send the LUKS password at boot. Tang normally unlocks the disk on its own.
   Kiwi keeps Boot SSH on for the control node, for machines without Tang servers and for machines
   that are not *Automatic* at boot. It also keeps it on if a Tang server is not on the machine's own LAN
-  or if the machines that would unlock it have to wait for it to start. PCs have no Boot SSH.
+  or if the machines that would unlock it have to wait for it to start.
   Use the switch in **Disk unlock** or set `unlock.ssh: true` or `unlock.ssh: false` for a machine.
   A choice under `defaults:` applies to every machine that has no choice of its own.
   Unless you switch it off yourself, Boot SSH stays until Tang has unlocked the disk at a start with
@@ -370,6 +370,15 @@ The `tang` app on one node runs a *Tang server*. Another machine's `unlock:` blo
   *Unlock disk* (`kiwi-server unlock FLEET MACHINE`) lets its Tang servers answer for its minutes (`unlock.minutes`,
   5 by default), or sends its LUKS password if Boot SSH is on. *Pause automatic unlock* (`unlock.paused` under `defaults:`)
   makes every Automatic machine act as Planned restarts (drilled on the lab of 25 Dec 2026, tests/drills/disk-unlock-lab.sh).
+- **Boot SSH for a PC** is off by default. An admin turns it on in the PC's *Settings → Disk*.
+  The PC needs an encrypted disk and Kiwi Agent 79 or later.
+  Set `clients.NAME.unlock.ssh` to `true` to turn it on. Remove the setting to turn it off.
+  Use `kiwi-server unlock FLEET NAME --boot-ssh on` or `--boot-ssh off` for a PC or a server.
+  Only an admin or operator who presses *Unlock disk* sends the PC its password.
+  The PC needs a cable at home and a LUKS password that the network keeps.
+  The control node checks the host key from the PC's signed report before it sends the password.
+  A controller's unlock kit holds no key for a PC.
+  Automatic unlock and planned restarts use no Boot SSH for PCs.
 - **The PCs and laptops of a VPN group** can be Automatic for some hours: **Automatic for 8 h** in *Disk unlock*, or 1, 4 or 24
   hours, or until you switch it off (`kiwi-server unlock FLEET --group NAME --for 8h`, `--for on`, `--stop`). Each Tang server ends the time
   itself, also while the control node is off, and does not need the right time for it. After a restart it answers for them again

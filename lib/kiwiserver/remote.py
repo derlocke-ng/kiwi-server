@@ -83,8 +83,8 @@ def setup_opts(tgt):
     return _only_known(path)
 
 
-def _only_known(path):
-    return ["-o", "HostKeyAlias=kiwi-setup", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
+def _only_known(path, alias="kiwi-setup"):
+    return ["-o", "HostKeyAlias=" + alias, "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
             "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UserKnownHostsFile=%s" % path]
 
 

@@ -454,10 +454,20 @@ opens = (N of its Tang servers, while they may answer for it)  or  its emergency
 - A PC waits when its key was asked for in vain and it has not reported since (`clientagent.waits_for_unlock`). It says so where a
   machine does: Overview, its row, its page and Disk unlock, each with **Unlock disk**. *Unlock all* never opens a PC or laptop, since
   it may be a stolen one.
-- Away from home a laptop reaches no Tang server and asks for its LUKS password, unless a Tang server is publicly available and it is chosen
-  for it (below). Tang is the standard for a PC too; Boot SSH is
-  to be a switch for each PC, off by default (decided 30 December 2026, not built yet: a PC has no Boot SSH today). The switch
-  says what it means for a stolen laptop: its boot partition is not encrypted.
+- Away from home a laptop asks for its LUKS password unless you choose a public Tang server for it.
+- **Boot SSH** is off by default. An admin can turn it on for one encrypted PC under *Settings → Disk*.
+  The signed profile supplies only the network's public unlock key.
+  The PC reports its SSH host key under its own signature.
+  The control node keeps the key in `secrets/pins.json` and sends its fingerprint as `boot_ssh_pin` in the profile.
+  A new key in a signed report replaces it. The audit log records the change.
+  The network keeps the old unlock key until every PC that needs it confirms the new key in all its boot images.
+  When the switch is off, the profile asks for removal until the PC confirms it.
+- At home, connect the PC by cable. An operator or admin presses **Unlock disk**.
+  The control node lets Tang answer first. If the PC still waits after 20 seconds, it tries SSH once.
+  A PC without a Tang server gets the SSH attempt at once.
+  The control node uses the private LAN address of the last signed report and checks the host key.
+  It sends the LUKS password on standard input to `unlock`. The next report confirms that the disk is open.
+  A planned restart or a VPN group's *Automatic* setting never sends the password.
 - Proven in VMs first (19 November 2026): a Debian desktop (GNOME) and Fedora Silverblue
   (`tests/drills/desktop-clevis-vm.sh`, `desktop-silverblue-vm.sh`).
 - No TPM, except for one restart when an admin turns it on: [Self-unlock](self-unlock.md).

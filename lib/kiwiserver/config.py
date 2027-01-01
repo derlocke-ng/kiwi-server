@@ -839,6 +839,9 @@ def control_on_one_words(on, others, name="", host=None):
             "give %s the `mesh` app instead of `vpn-client`, so it is on the VPN of %s too" % (name or "it", " and ".join(others)))
 
 
+PC_BOOT_KEY = ".boot-ssh/desktop/%s"
+
+
 def change_pins(path, change):
     """secrets/pins.json (`path`) changed by `change(pins)`, one writer at a time: a rotation's job, a command, a form that is
     saved and the control node that hears a desktop with its new key write at once, and the last one put back what the other
@@ -848,6 +851,12 @@ def change_pins(path, change):
         was = dict(pins)
         change(pins)
         if pins != was:
+            # A boot host key belongs to one enrolment. Drop it in the same
+            # locked write that replaces or removes the desktop signing key.
+            from . import clientagent
+            for key, old in was.items():
+                if key.startswith(clientagent.SIGNING % "") and pins.get(key) != old:
+                    pins.pop(PC_BOOT_KEY % key.split("/")[-1], None)
             util.write_text(path, json.dumps(pins, indent=1, sort_keys=True) + "\n", 0o600)
     return pins
 
@@ -1579,10 +1588,14 @@ class Fleet:
             for k in (".signing-key/%s/%s" % (kind, name), ".enrol/%s/%s" % (kind, name), ".had-disk/%s/%s" % (kind, name)):
                 pins.pop(k, None)
             if kind == "desktop":
+                pins.pop(PC_BOOT_KEY % name, None)
                 pins.pop(clientagent.DISK_STEP % name, None)
                 pins.pop(clientagent.DISK_DOTS % name, None)
                 clientagent.disk_aside(pins, [k for k in pins if k.startswith("%s/client-disk/" % name)])
         self.change_pins(free)
+        if kind == "desktop":
+            from . import unlock
+            unlock.forget_pc_keys(self, name, os.environ.get("KIWI_AGENT_REPORTS"))
 
     def names(self):
         return list(self.hosts)

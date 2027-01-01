@@ -3400,7 +3400,9 @@ class Control:
                                      "phones": [d for d in devices if d in sure] if e.get("switched") else []},
                                     **((steps.get("wireguard") or {}).get(m) or {})))
         disks = self.disk_waits()
-        return {"pending": waits("ssh"), "last": last.get("ssh"), "seed_pending": waits("seed"), "seed_last": last.get("seed"),
+        from . import config, unlock
+        pcs = unlock.pc_keys_left(config.Fleet.load(self.fleet_path)) if data.get("clients") and not self.locked() else []
+        return {"pending": waits("ssh") + pcs, "last": last.get("ssh"), "seed_pending": waits("seed"), "seed_last": last.get("seed"),
                 "machine_pending": [n for n in names if n in ((state.get("machine_key") or {}).get("pending") or {})],
                 "machine_last": last.get("machine-key"),
                 "seed_desktops": self._seed_desktops(), "seed_left": self._seed_left_or_none(), "seed_off": self._seed_off(),
@@ -7644,6 +7646,9 @@ class Control:
             raise KiwiError("A job with this ID already exists.")
         # Skip can leave one master, and a person can retry the control node's own job. Neither asked for that master by itself.
         named_one = len(hosts) == 1 and user not in self.AUTOMATIC and not network_update and not check_masters
+        pcs = [n for n in hosts if self.has_pc(n)] if action == "unlock" else []
+        if pcs and user in self.AUTOMATIC and not at.strip():
+            at = "no-emergency"
         argv = self.argv(action, hosts, at.strip(), module.strip(), only, why=why, job=jid, again=again, network_update=network_update,
                          check_masters=not named_one, confirmed=confirmed)
         if action == "update":                  # its machines, in its order: each one's History says so, and how it went
@@ -7655,6 +7660,8 @@ class Control:
                 # all else it was asked for (an app, a snapshot's time, set up but never install): Retry asks for the same
                 "ask": {k: v for k, v in (("at", at.strip()), ("module", module.strip()), ("only", bool(only)),
                                                   ("again", again)) if v}}      # (`again`: for Retry's question, never run by it)
+        if pcs:
+            meta["pc_unlock"] = pcs
         if after:
             meta["after"] = after
         if action == "vps-snapshot":
@@ -7766,6 +7773,8 @@ class Control:
                 more = {"part": "%s to %s" % (VERSION, at.strip())}
             if action in ("erase", "export"):   # the account's name and the parts chosen: nothing more of the person
                 more = {"name": at.strip(), "chosen": [k for k in module.strip().split(",") if k]}
+            if meta.get("pc_unlock"):
+                more["pc_unlock"] = meta["pc_unlock"]
             self.audit(user, action, hosts=list(hosts), job=jid, **more)
         if self._summed(meta) and action != "wake" and os.environ.get("KIWI_CONTROL_HOST") in meta["hosts"]:
             # it applies this node's own machine: the job ends with this node's restart. Kept on disk now, so that
@@ -8403,8 +8412,7 @@ class Control:
                         rc, meta["error"] = rc or 1, "what it changed is not saved: %s" % (str(e).splitlines() or ["?"])[0][:300]
                 if meta["action"] == "unlock" and (meta.get("ask") or {}).get("at") != "data" and rc == 0:
                     with contextlib.suppress(OSError, ValueError):
-                        for h in meta["hosts"]:
-                            self._unlocked(h, self.clock(), meta.get("person") or meta["user"])
+                        self._unlock_result(meta)
                 if meta["action"] in ("remove", "remove-erase") and rc == 0:      # gone from the last look before the job says done:
                     try:                                        # a page that reads "ok" never sees it half there
                         self._forget_in_status(meta["hosts"])
@@ -8592,6 +8600,7 @@ class Control:
                         self.audit(meta["user"], meta["action"], hosts=names, job=meta["id"], result=res, person=meta.get("person"))
             else:
                 self.audit(meta["user"], meta["action"], hosts=meta["hosts"], job=meta["id"], result=meta["state"], person=meta.get("person"),
+                           **({"pc_unlock": meta["pc_unlock"]} if meta.get("pc_unlock") else {}),
                            **({"at": "data"} if meta["action"] == "unlock" and (meta.get("ask") or {}).get("at") == "data" else {}),
                            **(why if meta["state"] == "failed" else {}),
                            **(self._erase_said(meta) if meta["action"] == "erase" else {}),
@@ -8963,11 +8972,13 @@ class Control:
         self.audit(user, "the control page's former name %s ends" % name)
         self.fleet_info(fresh=True)
 
-    def client_at(self, name, address, enrolled=True, who="desktop_at"):
+    def client_at(self, name, address, enrolled=True, who="desktop_at", source=""):
         """A desktop reported at this name of the page (the request's Host), or its enrolment code names it (`enrolled`: False:
         it has no key yet, so it reports nowhere else); `who` "controller_at": a controller is logged in there. Only a name the
         page has or had: the Host is not in what the desktop signs."""
-        from . import config, fleetstate, machineagent, names
+        from . import config, fleetstate, machineagent, names, unlock
+        if source and self._client_keys().get(name, {}).get("boot_ssh"):
+            self._report_source(unlock.pc_source(self.reports_dir, name), source)
         at = names.host_in(address)
         if not at or self._seen_at.get((who, name)) == at or self.locked():     # (closed: noted once it is open, no line at each request)
             return
@@ -11722,6 +11733,18 @@ class Control:
                    **({"address": got["from"]} if got.get("from") else {}), **({"key": got["key"]} if got.get("key") else {}),
                    **{k: True for k in ("stranger", "full") if got.get(k)})
 
+    def _unlock_result(self, meta):
+        """A Tang grant can succeed while the PC is off. Only a new report shows it is open."""
+        from . import clientagent
+        waiting = meta.get("pc_unlock", [])
+        for name in meta["hosts"]:
+            if name in waiting:
+                path = clientagent.report_path(self.reports_dir, name)
+                if not os.path.isfile(path) or os.path.getmtime(path) <= meta["started"]:
+                    continue
+                waiting.remove(name)
+            self._unlocked(name, self.clock(), meta.get("person") or meta["user"])
+
     def _unlocked(self, name, at, by):
         """A machine's disk was opened at its boot: it starts now, and waits for nobody. Every page went on asking for its
         unlock until it reported or the next look (the owner, 20 Dec 2026: "it's unlocked, but it still wants to get
@@ -11761,11 +11784,11 @@ class Control:
 
     def _forget_reports(self, names, desktops=False):
         """What removed machines (or desktops) last said: the next one of that name has said nothing yet."""
-        from . import clientagent
+        from . import clientagent, unlock
         for n in names:
             for cache in ("_near_told", "_near_desk_told"):
                 self.__dict__.get(cache, {}).pop(n, None)
-            paths = [at(self.reports_dir, n) for at in (clientagent.report_path, clientagent.clock_path, clientagent.enrol_path)] if desktops \
+            paths = [at(self.reports_dir, n) for at in (clientagent.report_path, clientagent.clock_path, clientagent.enrol_path, unlock.pc_source)] if desktops \
                 else [os.path.join(self.reports_dir, n + end) for end in (".txt", ".last")]
             for path in paths:
                 if os.path.exists(path):
@@ -13901,18 +13924,18 @@ class Control:
         """{client: {"public": its signing key's public half ("" before its first contact), "answers": [the pair its answers are
         signed with (answers.ready), then the ones from before a new seed that it may still check them with]}} for the
         clients the fleet file lists."""
-        from . import clientagent, config
+        from . import clientagent, config, pcboot
 
         def read():
             fleet = config.Fleet.load(self.fleet_path)
             listed = clientagent.names(fleet)
             answers = self._answers_ready(fleet) if listed else []
             pins = fleet.pins()
-            return {n: {"public": pins.get(clientagent.SIGNING % n) or "",
+            return {n: {"public": pins.get(clientagent.SIGNING % n) or "", "boot_ssh": pcboot.setting(listed[n]),
                         "answers": answers[:1] + [k for k in fleet.old_keys("desktop", n) if k in answers[1:]]} for n in listed}
         return self._read_once("client-keys", read)
 
-    def _client_asks(self, what, name, when, held, sign, body=None):
+    def _client_asks(self, what, name, when, held, sign, body=None, verified=None):
         """A request of a desktop, signed with its own key: (the pair its answer is signed with, None), or (None, why not)."""
         from . import clientagent
         if self.locked():
@@ -13934,6 +13957,8 @@ class Control:
                 os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
                 self._put(path, "%s\n" % (clientagent.parse(body.decode("utf-8", "replace")).get("disk") or ""))
             return None, "it checks the answers with a key this control node does not have: enrol it again (the desktop's page, Enrolment code)"
+        if verified is not None:
+            verified.update(keys)
         return held, None
 
     def _from_before(self):
@@ -14015,18 +14040,44 @@ class Control:
             why = clientagent.enrol(fleet, name, public, sign, self.clock())
             if why:
                 return why
+            changed = before != fleet.pins().get(clientagent.SIGNING % name)
+            if before and changed:
+                from . import unlock
+                unlock.forget_pc_keys(fleet, name, self.reports_dir)
             self._sync_store()
         except (KiwiError, OSError, ValueError) as e:
             util.warn("control: the enrolment of %s: %s" % (name, e))
             return "it could not be enrolled now"
-        if before != fleet.pins().get(clientagent.SIGNING % name):
+        if changed:
             self.audit("control", "the desktop %s is enrolled: its new signing key counts from now on" % name)
         return None
+
+    def _pc_boot_report(self, name, says, verified):
+        from . import clientagent, config, unlock
+        fleet = config.Fleet.load(self.fleet_path)
+        if not verified.get("boot_ssh") and not unlock.pc_recorded(fleet, name):
+            return
+        host, pin = says.get("boot_ssh_key"), config.PC_BOOT_KEY % name
+        changed = []
+
+        def remember(pins):
+            if verified["public"] != pins.get(clientagent.SIGNING % name):
+                raise KiwiError("The PC's enrolment changed.")
+            if host and pins.get(pin) != host:
+                changed.append(pins.get(pin))
+                pins[pin] = host
+
+        fleet.change_pins(remember)
+        if unlock.note_pc_keys(fleet, name, says) or changed:
+            self._sync_store()
+        if changed and changed[0]:
+            self.audit("control", "%s reports a new Boot SSH host key." % name, hosts=[name])
 
     def client_report(self, name, when, held, sign, body):
         """A client's agent says how its computer is. None when taken; else why not."""
         from . import clientagent
-        key, why = self._client_asks("report", name, when, held, sign, body)
+        verified = {}
+        key, why = self._client_asks("report", name, when, held, sign, body, verified)
         if key is None and self.locked():
             return why
         off = clientagent.clock_path(self.reports_dir, name) if clientagent.NAME.match(name or "") else ""
@@ -14042,6 +14093,11 @@ class Control:
             if os.path.exists(path):
                 os.remove(path)
         says = clientagent.parse(body.decode("utf-8", "replace"))
+        if says.get("boot_ssh") or says.get("boot_ssh_key"):
+            try:
+                self._pc_boot_report(name, says, verified)
+            except (KiwiError, OSError, ValueError):
+                return "The control node could not record the PC's boot keys."
         disk = says.get("disk") or ""
         if disk and disk != "unknown":
             self._had_disk(name)
@@ -14055,8 +14111,12 @@ class Control:
             except OSError:
                 last = ""
             had = clientagent.parse(last)
-            keys = ("disk", "retired", "unlock", "bound_to", "away_to", "away_full", "place", "near", "home", "profile", "killswitch", "network_mode", "agent")
+            keys = ("disk", "retired", "unlock", "bound_to", "away_to", "away_full", "place", "near", "home", "profile", "killswitch", "network_mode", "agent",
+                    "boot_ssh", "boot_ssh_keys", "boot_ssh_key", "boot_ssh_why", "vpn")
             if all((says.get(k) or "") == (had.get(k) or "") for k in keys) and machineagent.done_lines(body) == machineagent.done_lines(last.encode()):
+                if says.get("boot_ssh") in ("on", "installed"):
+                    # Even an unchanged signed report can confirm a waiting Unlock disk job.
+                    os.utime(clientagent.report_path(self.reports_dir, name))
                 return None
         self._reported_at["client:" + name] = self.clock()
         clientagent.keep(self.reports_dir, name, body)
@@ -14096,7 +14156,7 @@ class Control:
 
     def _client_profile(self, name):
         """(the client's profile, its sha256), kept while the fleet's files stay."""
-        from . import clientagent, config, federation as fedmod, machineagent
+        from . import clientagent, config, federation as fedmod, machineagent, unlock
 
         def make():
             fleet = config.Fleet.load(self.fleet_path)
@@ -14107,11 +14167,18 @@ class Control:
             policy, more = self._client_unlock(fleet, name), self._client_unlock(fleet, name, away=True)
             body = clientagent.profile(fleet, name, linked, policy, managed, agent, away=more,
                                        page=(machineagent.url(fleet, self._modules()), machineagent.addresses(fleet)))
+            body += unlock.pc_profile(fleet, name, block, state)
             return {"body": body.decode(), "sum": hashlib.sha256(body).hexdigest()}
         # (the agent its last report names: one before 27 keeps the LUKS password its disk has, clientagent.disk_password_for)
-        agent = str(self._desk_facts(name).get("agent") or "")
+        facts = self._desk_facts(name)
+        state = facts.get("boot_ssh")
+        agent = str(facts.get("agent") or "")
         agent = int(agent) if agent.isdigit() else None
-        got = self._read_once("client-profile:" + name, make, also=(agent,))
+        # A key replaced in place need not change the secrets directory's timestamp.
+        key_time = None
+        with contextlib.suppress(FileNotFoundError):
+            key_time = os.stat(os.path.join(self.fleet_dir, unlock.UNLOCK_KEY + ".pub")).st_mtime_ns
+        got = self._read_once("client-profile:" + name, make, also=(agent, state, key_time))
         return got["body"].encode(), got["sum"]
 
     def _client_unlock(self, fleet, name, away=False):
@@ -14166,6 +14233,9 @@ class Control:
             return None, why
         body, _sum = self._client_profile(name)
         try:
+            if b"boot_ssh on" in body.splitlines():
+                from . import config, unlock
+                unlock.note_pc_keys(config.Fleet.load(self.fleet_path), name, {}, offered=True)
             self._sync_store()
         except (KiwiError, OSError) as e:       # (it asks again in a minute)
             util.warn("control: the profile of %s waits: %s" % (name, e))
@@ -14300,6 +14370,17 @@ class Control:
         on = self.left_on(name)
         return "Removed, but %s is still on the VPN%s. Remove again takes it off there" % (name, " of " + " and ".join(on) if on else "")
 
+    def offboard_pc(self, name, user):
+        """The desktop can stay enrolled when its VPN access goes."""
+        from . import config, unlock
+        if self._client_keys().get(name, {}).get("boot_ssh"):
+            self.set_computer(name, user, boot_ssh=False)
+        with self.lock:
+            fleet = config.Fleet.load(self.fleet_path)
+            fleet.change_pins(lambda pins: pins.pop(config.PC_BOOT_KEY % name, None))
+            unlock.forget_pc_keys(fleet, name, self.reports_dir)
+            self._sync_store()
+
     def set_computer_kind(self, name, managed, user="admin"):
         """A person's computer as a managed desktop (a company's: its people log in with the network's
         accounts and are no admins on it), or as its person's own. Its next profile brings it."""
@@ -14343,9 +14424,11 @@ class Control:
         managed = block.get("kind") == "managed"
         un = config.disk_unlock(block["unlock"]) if isinstance(block.get("unlock"), dict) else {}
         tunnel, choice = clientagent.tunnel_shown(block) or ("", False)
+        from . import pcboot, unlock
+        ssh = {"boot_ssh": pcboot.setting(block)} if unlock.pc_ssh_offered(block, self._desk_facts(name)) else {}
         return {"settings": {"managed": managed, "tunnel": tunnel, "tunnel_choice": choice,
                              "rings": [str(r) for r in un.get("rings") or []], "apps": clientagent.app_ids(block.get("apps")) if managed else [],
-                             "auto_connect": clientagent.auto_connect(block)},
+                             "auto_connect": clientagent.auto_connect(block), **ssh},
                 "rings": machtable.rings_of(data)}
 
     def _invites_path(self):
@@ -14501,7 +14584,8 @@ class Control:
         fleet = config.Fleet.load(self.fleet_path)
         rows = clientagent.rows(self.reports_dir, clientagent.names(fleet), boxes=self._boxes(fleet), now=self.clock())
         if not self.locked():
-            from . import away, cli
+            from . import away, cli, unlock
+            unlock.pc_removals(fleet, rows)
             asks = {}
             waits, asked = clientagent.disk_waits(fleet, reports=rows), cli.tang_asked(self.reports_dir, asks)
             renewed, aways = clientagent.tang_waits(fleet, rows), self.aways() if rows else {}
@@ -15557,15 +15641,21 @@ class Control:
 
     OLD_ADDRESS = 900           # seconds a machine reports to the address before until that is said: longer than a run takes
 
+    @staticmethod
+    def _report_source(path, source):
+        # A hint only. The report has already passed its signature check.
+        try:
+            peer = str(ipaddress.ip_address(source))
+        except ValueError:
+            peer = ""
+        with contextlib.suppress(OSError):
+            if not os.path.isfile(path) or util.read_text(path) != peer:
+                util.write_text(path, peer, 0o600)
+
     def reported_to(self, name, address, source=""):
         """A machine's report was taken at this name of the control page (the request's Host)."""
-        # Only a hint for next, never evidence of identity. The report has passed its signature check.
         if source:
-            with contextlib.suppress(ValueError, OSError):
-                peer = str(ipaddress.ip_address(source))
-                path = os.path.join(self.reports_dir, name + ".from")
-                if not os.path.isfile(path) or util.read_text(path) != peer:
-                    util.write_text(path, peer, 0o600)
+            self._report_source(os.path.join(self.reports_dir, name + ".from"), source)
         address = (urllib.parse.urlsplit("//" + (address or "")).hostname or "")[:253]
         if (self._reported_to.get(name) or ("",))[0] != address:
             self._reported_to[name] = (address, self.clock())

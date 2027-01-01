@@ -3902,7 +3902,8 @@ def unlock_pc(p):
     if p["waits"]:
         from . import unlock
         r["pills"] = r["pills"] + [(unlock.WAITING, "warn")]
-    if p["waits"] or p["can"] and p["until"] is None and p["acts"] == "on-demand":
+    ssh_only = not p.get("rings") and p.get("boot_ssh") in ("installed", "on")
+    if p["waits"] or p["can"] and (ssh_only or p["until"] is None and p["acts"] == "on-demand"):
         r["buttons"] = [button("Unlock disk", "run:unlock:%s" % p["name"], "suggested" if p["waits"] else "flat")]
     return r
 
@@ -3930,7 +3931,7 @@ def nbde(machines, said, error="", waiting=(), pending=(), groups=(), pcs=()):
     machines whose settings wait for Apply (the machine model's `pending`); `pcs`: every PC and laptop (unlock.pcs_now)."""
     if machines is None:
         return no_answer("unlock", "Disk unlock", error)
-    if not machines:
+    if not machines and not pcs:
         return {"key": "unlock", "title": "Disk unlock", "sub": "", "parts": [{
             "kind": "status", "icon": "changes-prevent-symbolic", "title": "No machines yet",
             "desc": "How each machine's disk is unlocked at boot shows here."}]}
@@ -4688,7 +4689,10 @@ def desktop_place(v, tab="overview", now=None):
     locked = v.get("locked")
     said = desk_line(f, rep)
     managed = block.get("kind") == "managed"
+    from . import pcboot
     tangs = isinstance(block.get("unlock"), dict) and block["unlock"].get("rings")
+    ssh = pcboot.setting(block) and f.get("boot_ssh") in ("installed", "on")
+    unlock_line = "The control node sends the LUKS password over SSH at home." if ssh and not tangs else UNLOCK_PC
     level = row_.get("level") or "dim"
     hero = {"dot": {"ok": "ok", "warn": "warn", "bad": "bad"}.get(level, "unknown"), "title": name,
             "pill": ("secret store closed", "dim") if locked else (machtable.DESKTOP_WORDS.get(row_.get("state"), row_.get("state") or "–"), level),
@@ -4696,7 +4700,7 @@ def desktop_place(v, tab="overview", now=None):
             "story": "", "pending": "", "chips": []}
     place = {"key": "desktop", "title": name, "sub": (row_.get("kind") or "desktop").lower(), "back": {"to": "/machines", "label": "Machines"},
              "hero": hero, "tab": tab,
-             "menu": ([{"label": "Unlock disk", "line": UNLOCK_PC, "do": "run:unlock:" + name}] if tangs else [])
+             "menu": ([{"label": "Unlock disk", "line": unlock_line, "do": "run:unlock:" + name}] if tangs or ssh else [])
              + [{"label": "Enrolment code…", "line": "A new one-time code for Kiwi Agent on it", "do": "desk-code:" + name},
                       {"label": "Make install media…", "line": "An encrypted install that enrols it, about 1.3 GB", "do": "desk-media:" + name},
                       {"label": "Install settings", "line": "What its install media install", "do": "/desktops/%s?tab=settings#install" % name}]
@@ -4820,6 +4824,15 @@ def desk_apps(block):
     return [a for a in re.split(r"[\s,]+", apps) if a] if isinstance(apps, str) else list(apps)
 
 
+def pc_ssh_line(state, why):
+    if state == "failed":
+        if why in ("image", "boot-system"):
+            return "Not with its boot system: LUKS password there"
+        return {"no-disk": "Its disk is not encrypted", "other-ssh": "Another SSH server is in its boot system",
+                "room": "Not enough space on /boot"}.get(why, "The boot image could not be built")
+    return {"waiting": "Waiting for the PC", "installed": "Counts from the next restart", "removing": "Being removed"}.get(state, "")
+
+
 def desktop_settings(v):
     """A desktop's Settings, one form: This desktop (managed, its VPN), Tunnel, Disk (its Tang servers), Installation;
     with a place on the VPN and VPN groups to choose, its VPN groups above it (vpn_group_form: a step of its own)."""
@@ -4858,6 +4871,15 @@ def desktop_settings(v):
     rings = list(v.get("rings") or [])
     gaps = v.get("ring_gaps") or {}
     disk = [field("Tang server %s" % r, "ring." + r, "switch", r in bound, sub=gaps.get(r) or "") for r in rings] + ([field("", "rings_shown", "hidden", "1")] if rings else [])
+    from . import pcboot, unlock
+    report = v.get("report") or {}
+    facts = report.get("facts") or {}
+    if unlock.pc_ssh_offered(block, facts):
+        enabled = pcboot.setting(block)
+        state = unlock.pc_ssh_state(enabled, facts, report.get("boot_ssh_pending"))
+        disk += [field("Boot SSH", "boot_ssh", "switch", enabled, sub=pc_ssh_line(state, facts.get("boot_ssh_why")),
+                       info="At home only, by cable. The control node sends the LUKS password when Tang does not open the disk."),
+                 field("", "boot_ssh_shown", "hidden", "1")]
     inner.append(group("Disk", disk or [row("LUKS password only", "This network runs no Tang server", lines=0, go="/unlock")],
                        desc="Network unlock (NBDE): its Clevis binding to these Tang servers" if rings else "",
                        info="Its LUKS password opens it at its console too." if rings else ""))
@@ -4916,6 +4938,10 @@ def desktop_changes(block, inst, typed, network_rings=()):
         apps = [a for a, _n, _l in clientagent.APPS if "app." + a in typed] + [a for a in re.split(r"[\s,]+", str(typed.get("apps_more") or "")) if a]
         if sorted(apps) != sorted(str(a) for a in desk_apps(block)):
             settings["apps"] = apps
+    if "boot_ssh_shown" in typed:
+        from . import pcboot
+        if ("boot_ssh" in typed) != pcboot.setting(block):
+            settings["boot_ssh"] = "boot_ssh" in typed
     if "rings_shown" in typed:
         un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
         rings = [r for r in network_rings if "ring." + r in typed]

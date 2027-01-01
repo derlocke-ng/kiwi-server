@@ -23,7 +23,7 @@ keep working, and the docs write them as the code has them:
 | `unlock.rings`, `unlock.via` | Tang servers, Tang URLs |
 | `unlock.threshold`, `unlock.control_threshold` | Required responses |
 | `tang.stopped`, `kiwi-server ring` | a Tang server's switch: off, it answers nobody |
-| `unlock.ssh`, `unlock.ssh_from` | Boot SSH, Allowed networks |
+| `unlock.ssh`, `clients.NAME.unlock.ssh`, `unlock.ssh_from` | Boot SSH, Allowed networks |
 | `unlock.leash` | Reboot on Tang loss |
 | `unlock.self: updates`, `unlock.self_hours` | Self-unlock for updates, Self-unlock limit |
 | `unlock.control` | Secret store: Tang servers |

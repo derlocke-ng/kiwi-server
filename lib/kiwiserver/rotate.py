@@ -158,10 +158,9 @@ def _blob(pub_path):
 
 def pending(fleet, state=None):
     """The machines that still take the old keys, or [] when no rotation is under way."""
+    from . import unlock
     ssh = (state if state is not None else load(fleet)).get("ssh")
-    if not ssh:
-        return []
-    return [n for n in fleet.hosts if n not in ssh["done"]]
+    return [n for n in fleet.hosts if ssh and n not in ssh["done"]] + unlock.pc_keys_left(fleet)
 
 
 def _put_back(path):
@@ -328,7 +327,7 @@ def ssh(fleet, names=(), waive=(), why="", reach=None, say=util.say, runner=subp
             state["ssh"]["done"].append(n)
             say("%s: skipped (it keeps the old SSH key until it is installed anew)" % n)
     _save(fleet, state)
-    for n in (names or pending(fleet, state)):
+    for n in (names or [m for m in pending(fleet, state) if m in fleet.hosts]):
         if n not in fleet.hosts:
             raise KiwiError("no such machine: %s" % n)
         if n in state["ssh"]["done"]:

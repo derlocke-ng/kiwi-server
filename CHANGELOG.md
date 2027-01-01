@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.457.0 — Devices join with a passkey without Require 2FA, an app can open a backup
+
+- **A new phone or computer joins by the login alone when that login has a passkey, or a password with a second factor**, also while *Require 2FA* is off. The control node must have known the same ways to log in for a day. A reset link starts that day again. In every other case another device of yours or an admin says yes, as before.
+- Every reset link is written down. When it cannot be, none is made.
+- An app can show what a backup holds, for *Open…* on Backups. Kiwi gets its screen for it with one of its next releases.
+- Stack: kiwi-modules 0.256.0.
+
 ## 2.456.0 — Linked networks with the same domain, safer Tang bindings, restore with the accounts app off
 
 - **Linked networks may have the same domain.** Every network has an outside name of its own, so with both on `home` the other one's machine is `papaya.berg-k7mq.home`. Your own CA signs it: nobody has to import anything. With different domains the names stay as they are, and each device imports the other network's CA once.

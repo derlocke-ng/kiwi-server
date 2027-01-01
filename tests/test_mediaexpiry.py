@@ -1013,9 +1013,22 @@ class Media(unittest.TestCase):
                 self.sweep()
                 self.assertEqual(self.iso.exists(), not gone)
 
+    def test_an_older_image_expires_after_a_new_label(self):
+        """Dated at the first look, by its .id: a relabel afterwards (restorecon) does not keep it for good."""
+        self.iso.write_bytes(b"k" * 200000)
+        Path(str(self.iso) + ".id").write_text("0123456789abcdef\n")
+        expiry.sweep(str(self.root), 7, now=NOW, removed=self.removed.append)
+        self.assertTrue(Path(str(self.iso) + ".kiwi-media.json").exists())
+        before = os.stat(self.iso).st_ctime_ns
+        while os.stat(self.iso).st_ctime_ns == before:
+            os.chmod(self.iso, 0o640)
+        for later in (0, 3601):         # (after a long gap two looks an hour apart decide)
+            expiry.sweep(str(self.root), 7, now=NOW + 30 * DAY + later, removed=self.removed.append)
+        self.assertFalse(self.iso.exists())
+
     def test_a_date_cut_off_by_a_power_cut(self):
         note = Path(str(self.iso) + ".kiwi-media.json")
-        for left in (b"", b'{"kiwi": 1, "ho', b"\xff\xfe"):
+        for left in (b"", b"\0" * 90, b'{"ki', b'{"kiwi": 1, "ho'):
             with self.subTest(left=left):
                 self.make()
                 note.write_bytes(left)
@@ -1025,9 +1038,11 @@ class Media(unittest.TestCase):
                 expiry.sweep(str(self.root), 7, now=NOW + DAY, removed=self.removed.append)         # found so: gone, and dated by
                 self.assertFalse(note.exists())                                                     # a later look if it is ours
                 self.assertTrue(self.iso.exists())
-        note.write_text('{"somebody": "else"}')
-        expiry.sweep(str(self.root), 7, now=NOW + 30 * DAY, removed=self.removed.append)
-        self.assertTrue(note.exists() and self.iso.exists())
+        for other in (b'{"somebody": "else"}', b"keep me\n", b"\xff\xfe"):
+            note.write_bytes(other)
+            expiry.sweep(str(self.root), 7, now=NOW + 30 * DAY, removed=self.removed.append)
+            self.assertTrue(self.iso.exists())
+            self.assertEqual(note.read_bytes(), other)
 
     def test_the_output_folder_under_two_names(self):
         """Bluefin: /home is a link to /var/home, and --output can name either."""

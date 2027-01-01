@@ -307,6 +307,17 @@ class OutsideName(server.Base):
         names = certs.cert_names(b.resolve_path("secrets/ca/hosts/web.lan.test/cert.pem"))
         self.assertEqual(sorted(names), sorted(["web.lan.test", "*.web.lan.test", "cloud.home", "cloud." + alias]))
 
+    def test_a_name_its_ca_may_not_sign_is_left_out(self):
+        # one such name, and every browser refuses the whole certificate
+        a, b = self.twins()
+        web = b.as_file["hosts"]["web"]
+        web["names"], web["hostname"], web["node"]["modules"] = "service", "web.lan.test", ["vpn-client", "reverse-proxy", "cloud"]
+        b.as_file["defaults"]["tls"]["name_constraints"] = ["lan.test"]
+        server.write(b.path, yaml.safe_dump(b.as_file))
+        self.render(b, "web")
+        names = certs.cert_names(b.resolve_path("secrets/ca/hosts/web.lan.test/cert.pem"))
+        self.assertEqual(sorted(names), ["*.web.lan.test", "web.lan.test"])
+
     def test_a_name_longer_than_a_name_can_be_is_left_out(self):
         alias = "berg-k7mq.home"
         fits, long = ("a" * 60 + ".") * 3 + "b" * 55, ("a" * 60 + ".") * 3 + "b" * 56

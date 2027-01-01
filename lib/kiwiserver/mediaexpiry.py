@@ -104,6 +104,7 @@ def _save(fd, note, data):
             out.flush()
             os.fsync(out.fileno())      # (an empty note after a power cut: nobody would know the image's date any more)
         os.replace(tmp, note, src_dir_fd=fd, dst_dir_fd=fd)
+        os.fsync(fd)
     except BaseException:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(tmp, dir_fd=fd)
@@ -160,17 +161,21 @@ def _load(fd, image, folder, *, replacing=False):
     # Only notes made on first discovery lack the export field. Check earlier notes too.
     if not replacing and "export" not in data:
         current = _identity(fd, image)
-        if not current or current[1:] != files[image][1:5] or not _legacy_markers(image, files):
+        if not current or current[1:4] != files[image][1:4] or not _legacy_markers(image, files):
             raise ValueError
     return data
 
 
 def _cut_off(fd, image):
-    """Whether the image's note is no JSON: a power cut while it was written. One that says something else is left alone."""
+    """Whether the image's note is the beginning of one of ours and no more: a power cut while it was written. Anything else with that
+    name is left alone."""
+    text = ""
     try:
-        json.loads(_read(fd, image + END))
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return True
+        text = _read(fd, image + END)
+        json.loads(text)
+    except json.JSONDecodeError:
+        text, ours = text.strip("\0"), '{"kiwi": 1,'
+        return text.startswith(ours) or ours.startswith(text)
     except (ValueError, OSError, RecursionError):
         pass
     return False
@@ -237,7 +242,7 @@ def record(root, host, path, files=(), made=None, keep=DEFAULT, *, export=False)
             except FileNotFoundError:
                 pass
             else:
-                with contextlib.suppress(json.JSONDecodeError, UnicodeDecodeError):     # (cut off by a power cut: written anew)
+                if not _cut_off(fd, image):         # (that one is written anew)
                     _load(fd, image, at, replacing=True)
             stamp = _fingerprint(fd, image)
             if not stamp:

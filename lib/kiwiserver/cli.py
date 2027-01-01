@@ -945,7 +945,10 @@ class Renderer:
         self.scan()
         under = "." + host.hostname
         # (a part named by service lies in the network's domain, also on a machine whose own name has another one)
-        own = tuple("." + d for d in {getattr(host, "domain", ""), str(host.cfg.get("domain") or "")} if d)
+        own = tuple("." + d for d in [getattr(host, "domain", "")] if d)
+        wide, limits = str(host.cfg.get("domain") or ""), certs.constraint_domains((host.cfg.get("tls") or {}).get("name_constraints"))
+        if wide and (not limits or ("." + wide).endswith(tuple("." + d for d in limits))):      # (one name that its CA may not sign would spoil them all)
+            own += ("." + wide,)
         more = [n for n in self._names.get(host.hostname, []) + self.ready_names(host)
                 if own and n.endswith(own) and n != host.hostname and not (n.endswith(under) and "." not in n[:-len(under)])]
         more = list(dict.fromkeys(more))

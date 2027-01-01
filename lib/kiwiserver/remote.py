@@ -352,7 +352,7 @@ def forget(names):
         return
     for name in names:
         subprocess.run(["ssh-keygen", "-R", name, "-f", KNOWN_HOSTS], capture_output=True)
-    if os.path.isfile(KNOWN_HOSTS + ".old"):
+    with contextlib.suppress(FileNotFoundError):
         os.remove(KNOWN_HOSTS + ".old")
 
 
@@ -837,8 +837,15 @@ def packed(script):
 def unit_text(script):
     """`script` for the `bash -c` of a unit, without a $ or a %: systemd fills those in itself. $$ is its word for a $, and a command
     written so broke when systemd read its units again before this one started: bash got the $$ and stopped at it, and an apply ended
-    with "the machine restarted" (the lab, 1 January 2027: the machine's own agent applied in that second)."""
-    return 'eval "`echo %s | base64 -d | gzip -dc`"' % base64.b64encode(gzip.compress(script.encode("utf-8", "surrogateescape"), mtime=0)).decode()
+    with "the machine restarted" (the lab, 1 January 2027: the machine's own agent applied in that second). In braces, so that one
+    that does not unpack whole runs not at all, and one that does not unpack ends as failed."""
+    if "\0" in script:
+        raise KiwiError("a script with a NUL byte cannot run on a machine: a shell leaves it out")
+    text = base64.b64encode(gzip.compress(("{ " + script + "\n}").encode("utf-8", "surrogateescape"), mtime=0)).decode()
+    said = 'eval "`echo %s | base64 -d | gzip -dc || echo exit 1`"' % text
+    if not fits(said):
+        raise KiwiError("a script of %d KB is too long for one command, packed too" % (len(script) // 1000))
+    return said
 
 
 def as_root(script):

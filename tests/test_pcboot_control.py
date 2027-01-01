@@ -351,6 +351,28 @@ class Send(Desktop):
         self.press(runner=closed)
         self.assertIn("desk is unlocked", self.said.getvalue())
 
+    def test_the_boot_server_ends_as_the_disk_opens(self):
+        """Debian's ends with its boot system, before the command there can say how it went (tests/drills/pc-boot-ssh-vm.py): every time,
+        and a PC that waited longer than two minutes was called silent while it started."""
+        ended = mock.Mock(return_value=subprocess.CompletedProcess([], 255, b"", b"Please unlock disk sda3_crypt\nConnection to 192.168.3.5 closed by remote host.\r\n"))
+        old, naps = time.time() - 600, []
+        os.utime(self.path, (old, old))
+        self.press(runner=ended, sleep=lambda s: naps.append(s) or (self.back() if len(naps) == 40 else None))
+        ended.assert_called_once()
+        self.assertIn("desk is unlocked", self.said.getvalue())
+        self.assertNotIn("does not answer", self.said.getvalue())
+        # no report follows (the cable pulled out in the middle): nobody knows that it took the password, so the job does not end well
+        os.utime(self.path, (old, old))
+        naps.clear()
+        with self.assertRaisesRegex(util.KiwiError, "desk has not reported yet. Check its screen."):
+            self.press(runner=ended, sleep=naps.append)
+        self.assertEqual(len(naps), 120)
+        # (before a session: nobody got the password)
+        early = mock.Mock(return_value=subprocess.CompletedProcess([], 255, b"", b"kex_exchange_identification: Connection closed by remote host\r\nConnection closed by 192.168.3.5 port 2222\r\n"))
+        os.utime(self.path, (old, old))
+        with self.assertRaisesRegex(util.KiwiError, "does not answer over SSH"):
+            self.press(runner=early)
+
     def test_timeout_keeps_neither_output_nor_nested_exception(self):
         run = mock.Mock(side_effect=subprocess.TimeoutExpired("ssh", 30, output=self.password, stderr=self.password))
         with self.assertRaises(util.KiwiError) as error:

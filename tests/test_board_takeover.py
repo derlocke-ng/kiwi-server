@@ -30,7 +30,8 @@ class TestTheLastCheck(Base):
             return answers[min(len(asked), len(answers)) - 1]
         with adoptmod.remote.setup_key("192.168.1.33", [KEY]), mock.patch.object(adoptmod, "bundle", lambda host: b"bundle"), \
                 mock.patch.object(adoptmod.remote, "run_ok", run_ok), \
-                mock.patch.object(adoptmod, "LOGIN_WAITS", (0, 0, 0), create=True):
+                mock.patch.object(adoptmod.remote, "KNOWN_HOSTS", ""), \
+                mock.patch.object(adoptmod, "LOGIN_WAITS", (0, 0, 0), create=True):      # (a test before may have left its own record set)
             try:
                 adoptmod.run(f.hosts["sloe"], "odroid@192.168.1.33", password="pw", taken=lambda: noted.append(1),
                              runner=lambda argv, **kw: types.SimpleNamespace(returncode=0, stdout=b"", stderr=b""))

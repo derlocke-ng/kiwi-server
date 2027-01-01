@@ -1192,6 +1192,47 @@ class Leave(unittest.TestCase):
         self.w("steps", "")
         self.eligible(True)
 
+    def test_saved_files_are_compared_without_diff(self):
+        """Names, kinds, where links lead and contents: one difference is enough, and what cannot be read or is gone is never the same."""
+        text = clientagent.LOGINS
+        text = text[text.index("login_sum() {"):text.index("login_files_ours() {")]
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        one, two = folder / "one", folder / "two"
+
+        def same(a, b):
+            env = dict(os.environ, PATH=str(folder / "bin"))
+            return subprocess.run([shutil.which("bash"), "-c", text + 'login_same "$1" "$2"', "-", str(a), str(b)], env=env, capture_output=True).returncode == 0
+        (folder / "bin").mkdir()
+        for tool in ("find", "sort", "xargs", "sha256sum", "cut"):          # (and nothing else)
+            (folder / "bin" / tool).symlink_to(shutil.which(tool))
+        (one / "empty").mkdir(parents=True)
+        (one / "a file").write_text("1")
+        (one / "link").symlink_to("a file")
+
+        def other(change):
+            shutil.rmtree(two, ignore_errors=True)
+            shutil.copytree(one, two, symlinks=True)
+            change()
+            return same(one, two)
+
+        def link():
+            (two / "link").unlink()
+            (two / "link").symlink_to("elsewhere")
+
+        def kind():
+            (two / "empty").rmdir()
+            (two / "empty").write_text("")
+        self.assertTrue(other(lambda: None))
+        for name, change in (("content", lambda: (two / "a file").write_text("2")), ("link", link), ("kind", kind),
+                             ("name", lambda: (two / "a file").rename(two / "b")), ("more", lambda: (two / "more").write_text("")),
+                             ("less", lambda: (two / "empty").rmdir())):
+            with self.subTest(name):
+                self.assertFalse(other(change))
+        (folder / "copy").write_text("1")
+        self.assertTrue(same(one / "a file", folder / "copy"))
+        self.assertFalse(same(one, folder / "gone"))
+        self.assertFalse(same(folder / "gone", folder / "gone"))
+
     def test_signed_in_network_people(self):
         self.desktop()
         self.w("sessions", "1 1000 sam seat0\n2 20000 nina seat1\n3 20000 nina tty2\n")

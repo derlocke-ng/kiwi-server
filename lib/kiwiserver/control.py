@@ -12865,10 +12865,10 @@ class Control:
                     noted = self._rev() != stamp[1]
                 # each machine whose pieces this run made (`NAME PLAIN SECRET`), also when another one's failed: what changed before
                 # the run began is in them (_join_rules)
-                made = self.__dict__.setdefault("_made_at", {})
+                made, made_of = self.__dict__.setdefault("_made_at", {}), self.__dict__.setdefault("_made_of", {})
                 for line in r.stdout.splitlines():
                     if len(line.split()) == 3 and HOST.match(line.split()[0]):
-                        made[line.split()[0]] = began
+                        made[line.split()[0]], made_of[line.split()[0]] = began, stamp
                         self._pieces_missing.discard(line.split()[0])      # (made now: no longer failed)
                 self._know_names()
             finally:
@@ -13018,15 +13018,18 @@ class Control:
         return False
 
     def _older_than_its_task(self, name):
-        """Has the network changed since this machine's pieces were made, and a task of it begun since? An apply gives it the network
+        """Has the network changed since this machine's pieces were made, and does a task of it run, or did one end since? An apply gives it the network
         as it is now over SSH, and its agent runs whatever is named to it right after: pieces from before would take that back. (Apply
         all a few seconds after a Tang server had moved: the machine that got it had it, and a moment later not; the disk that was to
-        be bound to it there kept its old binding, and the task failed. The lab, 31 Dec 2026.) New ones are being made (publish), and the
-        next report hears of them."""
-        if self._pieces_stamp == (self._gen, self._rev(), tuple(self.kiwi)):
+        be bound to it there kept its old binding, and the task failed. The lab, 31 Dec 2026.) Made while the task ran is before too: it can
+        have changed the network after that (a new VPN key, and the agent put the old one back. The lab, 1 Jan 2027). New ones are being
+        made (publish), and the next report hears of them."""
+        # (its own pieces can be of the network as it is now while another machine's fail: that one holds nobody else back)
+        if (self._gen, self._rev(), tuple(self.kiwi)) in (self._pieces_stamp, (self.__dict__.get("_made_of") or {}).get(name)):
             return False
         made = (self.__dict__.get("_made_at") or {}).get(name, 0)
-        return any(j.get("action") in CHANGES and j.get("started") and j["started"] >= made and name in (j.get("hosts") or [name]) for j in self.jobs())
+        return any(j.get("action") in CHANGES and j.get("started") and name in (j.get("hosts") or [name])
+                   and (j.get("state") == "running" or max(j["started"], j.get("ended") or 0) >= made) for j in self.jobs())
 
     def names_line(self, name):
         """The line that tells a machine with a stack which zone to take (zone.fetches), `names SUM AT SIGNATURE`,
@@ -15579,7 +15582,8 @@ class Control:
             self._skip_reported[name] = engine["updates_skip"]
         else:
             self._skip_reported.pop(name, None)
-        # Status and _note_runs may record the role from the media as applied before the job begins.
+        # Status and _note_runs may record the role from the media as applied before the job begins. Status does it also in the seconds before
+        # this first report (cli.record_applied, only_new): what was rendered for the machine counts here, not that it has a role.
         if media:
             from . import config, fleetstate
             media = False
@@ -15587,7 +15591,7 @@ class Control:
                 h = config.Fleet.load(self.fleet_path).hosts.get(name)
                 if h and h.data_disk_pending and self.restored() is None:
                     state = fleetstate.read(self.fleet_dir, strict=True)
-                    media = not any(name in (state.get(k) or {}) for k in ("applied", "rendered"))
+                    media = name not in (state.get("rendered") or {})
             if media:               # (before this report is answered: the answer would name the role made without the disk)
                 self._disks_first[name] = [time.monotonic() + self.DISKS_FIRST, None]
         self._note_runs(name, engine, boot)
@@ -17689,8 +17693,9 @@ class Control:
         last_status = 0
         while not stop.is_set():
             now = self.clock()
-            try:
-                self.media_tick(now)
+            try:                            # (also while the store is closed, and never where another one may be in charge)
+                if not self.charge.holds():
+                    self.media_tick(now)
             except Exception as e:
                 util.warn("Kiwi could not check the install media (%s)." % e)
             try:

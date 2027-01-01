@@ -293,6 +293,7 @@ FRONT = "which network a command typed in a terminal means, its help: the apps a
 CLI_ONLY = {
     ("cli.py", "kiwi-server desktop add|install|list|remove NETWORK"): USAGE,
     ("cli.py", "the first-run setup needs a terminal"): TERMINAL,
+    ("cli.py", "Nothing changed. Run sudo kiwi-client-agent leave on the desktop"): USAGE,        # (desktop remove --ssh)
     ("cli.py", "stopped. Nothing was written; kiwi-server init starts again"): TERMINAL,
     ("cli.py", "--address, --set-up and --install-again are about one machine"): USAGE,
     ("cli.py", "needs the fleet file: kiwi-server sources NETWORK"): USAGE,

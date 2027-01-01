@@ -3009,6 +3009,14 @@ def pc_lan(fleet, name, facts, folder):
         return ""
 
 
+# ssh's own words for a session that stood and then ended from the other side. Debian's boot system ends so each time as the disk opens
+# (lab, 1 Jan 2027): its SSH server goes with it, before the command there has said how it went. Not for a connection that never was a session
+_SESSION_ENDED = re.compile(rb"^(Connection to \S+ closed by remote host|Timeout, server \S+ not responding)", re.M)
+
+
+NO_REPORT = "%s has not reported yet. Check its screen."
+
+
 def send_pc_password(fleet, name, facts, folder):
     """One SSH session, with only the boot pin and the network's confirmed identity. Nothing from the remote command, even its last
     error, goes to a job log. ("" when the boot system took the password, else what to say; was it asked at all)"""
@@ -3039,6 +3047,8 @@ def send_pc_password(fleet, name, facts, folder):
             result = None
     if result is not None and _key_not_on_record(result):
         raise KiwiError("Another SSH host key answers at %s." % address)
+    if result is not None and result.returncode == 255 and _SESSION_ENDED.search(result.stderr or b""):
+        return NO_REPORT % name, True       # (so said only when no report follows, which says whether the disk is open)
     if result is None or result.returncode == 255:      # (255: ssh itself, not the command there)
         return silent, True
     return "%s did not open its disk over SSH. Type its LUKS password at its screen." % name if result.returncode else "", True

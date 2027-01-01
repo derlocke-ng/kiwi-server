@@ -228,6 +228,17 @@ class Words(unittest.TestCase):
                 self.assertEqual([b["label"] for b in ui.problem_actions("fig", p)], ["Mute"])
         self.assertIn("not mounted", facts.QUIETABLE["data-disk"])
 
+    def test_a_plain_disk_that_is_missing_has_nothing_to_unlock(self):
+        plain, tang = (facts.data_disk_problem({"at": "/mnt/data", "state": "missing", "way": way}) for way in ("plain", "tang"))
+        self.assertEqual([b["label"] for b in ui.problem_actions("fig", plain)], ["Mute"])
+        self.assertIn("Unlock disk", [b["label"] for b in ui.problem_actions("fig", tang)])
+
+    def test_the_place_is_the_one_of_the_settings_and_a_part_starts_a_sentence(self):
+        p = facts.data_disk_problem({"at": "/var/mnt/data2", "state": "missing", "way": "tang", "apps": ["restic"]})
+        self.assertIn(" at /mnt/data2 is missing", p["line"])
+        self.assertEqual(p["hint"], "Restic is waiting.")
+        self.assertEqual(p["disk"], "/var/mnt/data2")       # (what the machine itself calls it)
+
     def test_long_titles_are_whole(self):
         p = facts.data_disk_problem(dict(at="/mnt/archive", state="unmounted", model="Archive (SSD)",
                                          apps=["control", "downloader", "cloud"]))
@@ -284,7 +295,8 @@ class Backup(keys.OnTheMachine):
 
         def run(argv, **kwargs):
             script = shlex.split(argv[-1])[-1].replace("/etc/kiwi-server/disks", self.t + "/keys")
-            script = script.replace("/usr/local/bin/kiwi-stack", shlex.quote(stack)).replace("/run", self.t + "/run")
+            # (/run first: this checkout can lie under /home/runner)
+            script = script.replace("/run", self.t + "/run").replace("/usr/local/bin/kiwi-stack", shlex.quote(stack))
             script = 'docker() { read -r pw; echo "$pw $*" >> calls; }\n' + script
             return subprocess.run(["sh", "-c", script], env=self.env, cwd=self.t, **kwargs)
 

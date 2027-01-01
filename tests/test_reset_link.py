@@ -252,6 +252,7 @@ class ResetLinkTest(WebBase):
         self.assertNotIn("token", str(line))
         self.assertEqual(self.c.odd("account:bert"), [line])
         self.assertEqual(self.watch("pixel")["odd"], [line])
+        self.assertRegex(line["key"], r"^reset-link:[0-9a-f]+$")        # (Kiwi names its note and opens Overview by this prefix)
         for who in ("", "admin", "laptop", "account:anna", "bert", "unknown"):
             self.assertEqual(self.c.odd(who), [], who)
         self.assertEqual(self.watch("laptop")["odd"], [])

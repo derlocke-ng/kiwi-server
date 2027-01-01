@@ -625,6 +625,16 @@ class OffboardTest(WebBase):
         self.assertNotIn("carla", self.c.barred()[1])
         self.assertNotIn("carlas-pc", self.c.barred()[0])
 
+    def test_the_accounts_going_away_hold_up_nobody_s_leaving(self):
+        """The person's row was just read; the accounts are away the moment after. Their access ends all the same, and the account
+        itself is tried again."""
+        o = self.c.offboarding()
+        with mock.patch.object(o, "_entry", side_effect=KiwiError("The accounts did not answer.")):
+            o.begin("carla", ["ssh"], "annas-pixel")
+        account = next(s for s in o.under_way("carla")["steps"] if s["key"] == "account")
+        self.assertEqual((account["state"], account["pid"]), ("waiting", ""))
+        self.assertIn("carla", self.c.barred()[1])
+
     def test_a_second_begin_after_the_same_preview_cannot_replace_the_first(self):
         o = offboard.Offboarding(self.c)
         preview = o.view("carla")

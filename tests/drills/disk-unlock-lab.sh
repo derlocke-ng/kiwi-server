@@ -18,6 +18,8 @@
 #   tests/drills/disk-unlock-lab.sh net_up     after `up`: the same machines as a whole network by real applies, without a master, with a
 #                                            control node on PREFIX-ctl (SUBNET.40) that runs this checkout; then these steps, on its page:
 #                                            (`image` puts a later checkout on it) agent_keys emergency_start ring_moves giver_alone ring_lost tang_keep tang_off tang_lost data_new data_cut add_page pc_up lookup pc_older pc_cut pc_old_away pc_unbound_cut pc_bound_cut pc_unbind
+#   LONE=1 tests/drills/disk-unlock-lab.sh lone media_disk down     the control node alone; a machine added on its page and installed from
+#                                            its media, with an empty second disk (Use empty disk): two VMs, 2 and 3 GB, about 40 minutes
 #   ONE_TANG=1 tests/drills/disk-unlock-lab.sh up      without PREFIX-tang2 (enough for the step `groups`)
 #   tests/drills/disk-unlock-lab.sh down     the VMs, their disks, the network and the network's folder gone
 #   tests/drills/disk-unlock-lab.sh kiwi ARGS...   kiwi-server from this checkout on the lab's network
@@ -34,7 +36,7 @@
 set -u
 VMHOST=${VMHOST:-lemlab}
 P=${PREFIX:-u458}
-D=/mnt/nvme_2tb/share/virt/$P-lab
+D=${LAB_DIR:-/mnt/nvme_2tb/share/virt/$P-lab}
 NET=$P-net
 L=${KIWI_LAB_DIR:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/$P-lab}
 PW=${LAB_PASSWORD:-kiwilab1}             # a test value: short, the same on every keyboard layout
@@ -1438,9 +1440,13 @@ step_net_up() {
     say "== A network without a master and its control node, by real applies"
     local n a
     net_fleet || { check 1 "the network's folder"; return 1; }
-    vm_make ctl $CTL 2048 && vm_make tang $T1 1024 && vm_make tang2 $T2 1024 || return 1
-    for a in $CTL $T1 $T2 $M; do answers "$a" 300 || { check 1 "$a answers"; return 1; }; on "$a" "cloud-init status --wait >/dev/null 2>&1; true"; done
-    for n in ctl:$CTL tang:$T1 tang2:$T2 m:$M; do
+    local all="ctl:$CTL tang:$T1 tang2:$T2 m:$M"
+    if [ -n "${LONE:-}" ]; then
+        all=ctl:$CTL; vm_make ctl $CTL 2048 || return 1
+        python3 -c 'import sys, yaml; p = sys.argv[1]; d = yaml.safe_load(open(p)); d["hosts"] = {k: v for k, v in d["hosts"].items() if k.endswith("-ctl")}; open(p, "w").write(yaml.safe_dump(d, sort_keys=False))' "$NL/fleet.yaml"
+    else vm_make ctl $CTL 2048 && vm_make tang $T1 1024 && vm_make tang2 $T2 1024 || return 1; fi
+    for a in $(tr ' ' '\n' <<< "$all" | cut -d: -f2); do answers "$a" 300 || { check 1 "$a answers"; return 1; }; on "$a" "cloud-init status --wait >/dev/null 2>&1; true"; done
+    for n in $all; do
         on "${n#*:}" "test -e /var/lib/kiwi-server/role.done" 2>/dev/null || nk_said adopt "$NL/fleet.yaml" "$P-${n%%:*}" --as "core@${n#*:}" --new-host-key
         check $? "$P-${n%%:*} is adopted and applied"
     done
@@ -2119,6 +2125,47 @@ print(yaml.safe_load(open(fleet.path))['hosts'][P + '-n'].get('unlock'), '|', h(
     apply_page n; s=$(gone); check $? "one more Apply changes nothing ($s)"
 }
 
+step_media_disk() {
+    say "== Use empty disk from install media: a machine added on the page, with an empty second disk in it"
+    local ON_CTL=1 MC=n M=$N.50 s f t0 E=/dev/disk/by-id/virtio-KIWIEMPTY
+    page post /machines/add preset=minimal parts_shown=1 modules=reverse-proxy modules=paste "address=$M" "name=$P-n" target=debian "gateway=$N.1" auto_data_disk=1
+    s=$(kpy "
+import yaml
+h = yaml.safe_load(open(fleet.path))['hosts'][P + '-n']
+print(h.get('auto_data_disk'), h.get('mounts'), ','.join(h['node']['modules']))"); say "     its settings: $s"
+    [[ $s == "True None "*paste* ]]; check $? "added with Use empty disk on, no data disk yet"
+    rings_on "hosts[P + '-n'].update(install={'on_done': 'poweroff'}, updates={'enabled': False}); hosts[P + '-n'].setdefault('debian', {})['kernel_arguments'] = ['console=tty0', 'console=ttyS0,115200n8']"
+    LINES_SAID=3 page run build $P-n; check $? "its install media are made on the control node"
+    f=$(on $CTL "podman exec kn-control sh -c 'find / -xdev -name \"$P-n*.iso\" 2>/dev/null | head -n 1'"); [ -n "$f" ] || { check 1 "where they are"; return 1; }
+    on $CTL "podman exec kn-control cat '$f'" | host "cat > $D/n.iso"
+    room 3 || { check 1 "room on $VMHOST"; return 1; }
+    host "set -e; cd $D; qemu-img create -q -f qcow2 n.qcow2 16G; qemu-img create -q -f qcow2 n-data.qcow2 3G
+        virt-install --connect qemu:///system --name $P-n --memory 3072 --vcpus $CPUS --cpu host-passthrough --osinfo linux2022 --graphics none --noautoconsole \
+            --boot uefi,firmware.feature0.name=secure-boot,firmware.feature0.enabled=no,firmware.feature1.name=enrolled-keys,firmware.feature1.enabled=no \
+            --network network=$NET,model=virtio --serial unix,path=$D/n.serial,mode=bind --disk path=$D/n.qcow2,bus=virtio,serial=SYSTEM,boot.order=2 \
+            --disk path=$D/n-data.qcow2,bus=virtio,serial=KIWIEMPTY --disk path=$D/n.iso,device=cdrom,bus=sata,boot.order=1 --import >/dev/null
+        setsid nohup python3 $D/con.py $D/n.serial $D/n.console $D/n.keys >/dev/null 2>&1 < /dev/null & echo \$! > $D/n.con.pid"; check $? "the VM $P-n starts from them, an empty second disk in it"
+    t0=$(date +%s); s=; while [ $(($(date +%s) - t0)) -lt 3600 ]; do s=$(host "$V domstate $P-n" | head -n 1); [ "$s" = "shut off" ] && break; sleep 10; done
+    [ "$s" = "shut off" ]; check $? "installed, switched off ($(($(date +%s) - t0)) s)"
+    host "$V detach-disk $P-n sda --config >/dev/null; rm -f $D/n.iso; kill \$(cat $D/n.con.pid) 2>/dev/null; rm -f $D/n.serial $D/n.keys; : > $D/n.console; $V start $P-n >/dev/null
+        setsid nohup python3 $D/con.py $D/n.serial $D/n.console $D/n.keys >/dev/null 2>&1 < /dev/null & echo \$! > $D/n.con.pid"
+    for s in $(seq 80); do console n 900 | grep -q "Please unlock disk" && break; sleep 3; done
+    sleep 4; on $CTL "podman exec kn-control cat /fleet/secrets/luks/$P-n.once; echo" | host "cat > $D/n.keys"
+    answers $M 400; check $? "its first start, its one-time LUKS password typed"
+    t0=$(date +%s); s=; while [ $(($(date +%s) - t0)) -lt 1500 ]; do s=$(kpy "
+import yaml
+h = yaml.safe_load(open(fleet.path))['hosts'][P + '-n']
+print(h.get('auto_data_disk'), h.get('mounts'), h['node'].get('docker_dir'))"); [[ $s == True* ]] || break; sleep 10; done
+    say "     after $(($(date +%s) - t0)) s its settings say: $s"
+    [[ $s == "None ['/dev/disk/by-id/virtio-KIWIEMPTY /mnt/data xfs'] /mnt/data/docker" ]]; check $? "the control node took the empty disk at its first report, asked by nobody"
+    lone_whole() { [ "$(on $M "findmnt -no FSTYPE /mnt/data; docker inspect -f '{{.State.Status}}' kn-paste; test -e /mnt/data/docker/kn-paste/conf.php && echo there; find /home/user/docker -type f 2>/dev/null | wc -l" | tr '\n' ' ')" = "xfs running there 0 " ]; }
+    s=$(within 1500 lone_whole); check $? "one filesystem on it, the app runs with its folder there, nothing in /home/user/docker ($s)"
+    page jobs 8
+    on $M "lsblk -no NAME,FSTYPE,MOUNTPOINT $E; cat /etc/kiwi-server/disks/details; df -h / /mnt/data | tail -n 2; findmnt -no SOURCE /"
+    s=$(on $M "blkid -c /dev/null -o value -s UUID $E"); on $M "echo kept > /mnt/data/docker/proof; sync"
+    LINES_SAID=3 apply_page n; [ "$(on $M "blkid -c /dev/null -o value -s UUID $E; cat /mnt/data/docker/proof" | tr '\n' ' ')" = "$s kept " ]; check $? "one more Apply: the same filesystem, the data on it"
+}
+
 # ---- what to do -----------------------------------------------------------------------------------------------------------------
 case ${1:-} in
 up)
@@ -2131,6 +2178,7 @@ down) down ;;
 again)          # a running lab after a change of the checkout: apply's step for each Tang host again (kiwi-tang-keys as it is now)
     tang_host tang $T1 t1 && tang_host tang2 $T2 t2 ;;
 steps) echo $STEPS ;;
+lone) LONE=1; fleet_up && vmhost_up || exit 1; for s in net_up "${@:2}"; do if [ "$s" = down ]; then down; else "step_$s"; fi; done; say "$fails FAIL"; exit $fails ;;
 nk) shift; net_fleet && nk "$@"; exit $? ;;          # kiwi-server on the administrator's copy of that network
 kpy) kpy "$(cat)"; exit $? ;;                        # Python there (stdin)
 page) shift; page "$@"; exit $? ;;

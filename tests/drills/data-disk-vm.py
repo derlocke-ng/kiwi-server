@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Use for data… on real disks (docs/design/disks.md): one virtual machine with seven extra disks, on a VM host.
 
-    tests/drills/data-disk-vm.py up debian13|debian12|coreos
+    tests/drills/data-disk-vm.py up debian13|debian12|ubuntu2604|coreos
     tests/drills/data-disk-vm.py report | empty | refuse | twice | cut | formatting | swap | again | boot | hidden | port |
                               key | tang | place | newkeys | rotate | back
     tests/drills/data-disk-vm.py all          every step above, in that order
@@ -62,6 +62,7 @@ import time
 VMHOST = os.environ.get("VMHOST", "sh3")
 D = os.environ.get("KIWI_DATADISK_DIR", "/mnt/nvme_2tb/share/virt/hdisk-lab")
 VM = "hdisk-lab"
+MEMORY, SYSTEM = 3072, "12G"          # (data-disk-apps.py: another VM, with more of both)
 S = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "kiwi-datadisk")
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 KIWI = os.path.join(ROOT, "bin", "kiwi-server")
@@ -73,8 +74,10 @@ PW = "kiwitest23"                   # its LUKS password on record: a test value
 DISKS = [("vdb", "virtio", "KIWIDATA1", ""), ("vdc", "virtio", "KIWIDATA2", ""), ("vdd", "virtio", "KIWIDATA3", ""),
          ("vde", "virtio", "", ""), ("sda", "scsi", "KIWISCSI1", "5000c500a1b2c3d4"), ("vdf", "virtio", "KIWISYSTEM", ""),
          ("vdg", "virtio", "KIWIDATA4", "")]
+SIZES = {"KIWISYSTEM": "200M"}          # (the others: 2G)
 IMAGES = {"debian13": ("debian-13.qcow2", "https://cloud.debian.org/images/cloud/trixie/latest", "debian-13-genericcloud-amd64.qcow2"),
-          "debian12": ("debian-12.qcow2", "https://cloud.debian.org/images/cloud/bookworm/latest", "debian-12-genericcloud-amd64.qcow2")}
+          "debian12": ("debian-12.qcow2", "https://cloud.debian.org/images/cloud/bookworm/latest", "debian-12-genericcloud-amd64.qcow2"),
+          "ubuntu2604": ("ubuntu-26.04.img", "https://cloud-images.ubuntu.com/releases/26.04/release", "ubuntu-26.04-server-cloudimg-amd64.img")}
 os.makedirs(S, mode=0o700, exist_ok=True)
 STATE = os.path.join(S, "state.json")
 T = json.load(open(STATE)) if os.path.exists(STATE) else {}
@@ -219,8 +222,8 @@ def record_console():
 
 
 def up(system):
-    if system not in ("debian13", "debian12", "coreos"):
-        raise SystemExit("up debian13 | debian12 | coreos")
+    if system != "coreos" and system not in IMAGES:
+        raise SystemExit("up debian13 | debian12 | ubuntu2604 | coreos")
     down(quiet=True)
     T.clear()
     make_fleet(system)
@@ -239,33 +242,34 @@ def up(system):
         on("cat > %s/vm.ign && chmod 0644 %s/vm.ign" % (D, D), stdin=json.dumps(ign))
     else:
         image, base, name = IMAGES[system]
-        rc, out = on("set -e; mkdir -p %s; cd %s; if [ ! -f %s ]; then curl -fsSLo SHA512SUMS-%s %s/SHA512SUMS; curl -fsSLo %s %s/%s; "
-                     "grep ' %s$' SHA512SUMS-%s | sha512sum -c - >/dev/null; mv %s %s; fi"
-                     % (D, D, image, system, base, name, base, name, name, system, name, image), 3600)
+        sums = "sha256sum" if system.startswith("ubuntu") else "sha512sum"
+        rc, out = on("set -e; mkdir -p %s; cd %s; if [ ! -f %s ]; then curl -fsSLo SUMS-%s %s/%s; curl -fsSLo %s %s/%s; "
+                     "grep '[ *]%s$' SUMS-%s | %s -c - >/dev/null; mv %s %s; fi"
+                     % (D, D, image, system, base, sums.upper().replace("SUM", "SUMS"), name, base, name, name, system, sums, name, image), 3600)
         user = ("#cloud-config\nssh_pwauth: false\nusers:\n  - name: core\n    groups: [sudo]\n    shell: /bin/bash\n"
                 "    sudo: \"ALL=(ALL) NOPASSWD:ALL\"\n    ssh_authorized_keys: [\"%s\"]\n" % pub)
-        on("set -e; cd %s; rm -rf seed; mkdir seed; printf 'instance-id: hdisk-lab-%d\\nlocal-hostname: hdisk-lab\\n' > seed/meta-data; "
+        on("set -e; cd %s; rm -rf seed; mkdir seed; printf 'instance-id: %s-%d\\nlocal-hostname: %s\\n' > seed/meta-data; "
            "cat > seed/user-data; xorriso -as mkisofs -quiet -output seed.iso -volid cidata -joliet -rock seed/user-data seed/meta-data"
-           % (D, int(time.time())), stdin=user)
+           % (D, VM, int(time.time()), VM), stdin=user)
         # (as a virtio disk: Debian 12's cloud kernel has no driver for a CD drive, and its first start found no seed)
         seed = "--disk path=%s/seed.iso,device=disk,bus=virtio,target.dev=vdz,readonly=on,serial=KIWISEED" % D
     if rc != 0:
         raise SystemExit("the image: " + out[-600:])
     disks = ""
     for target, bus, serial, wwn in DISKS:
-        size = "200M" if serial == "KIWISYSTEM" else "2G"
+        size = SIZES.get(serial, "2G")
         on("qemu-img create -q -f qcow2 %s/%s.qcow2 %s" % (D, target, size))
         disks += " --disk path=%s/%s.qcow2,bus=%s,target.dev=%s%s%s" % (D, target, bus, target, ",serial=" + serial if serial else "",
                                                                          ",wwn=" + wwn if wwn else "")
-    rc, out = on("set -e; cd %s; cp %s system.qcow2; qemu-img resize -q system.qcow2 12G; "
-                 "virt-install --connect qemu:///system --name %s --memory 3072 --vcpus 2 --cpu host-passthrough --boot uefi --import "
+    rc, out = on("set -e; cd %s; cp %s system.qcow2; qemu-img resize -q system.qcow2 %s; "
+                 "virt-install --connect qemu:///system --name %s --memory %d --vcpus 2 --cpu host-passthrough --boot uefi --import "
                  "--disk path=%s/system.qcow2,bus=virtio,target.dev=vda %s --controller scsi,model=virtio-scsi %s --osinfo linux2022 "
                  "--graphics none --noautoconsole --network network=default,model=virtio,mac=%s --serial unix,path=%s/serial,mode=bind >/dev/null"
-                 % (D, image, VM, D, disks, seed, MAC, D), 600)
+                 % (D, image, SYSTEM, VM, MEMORY, D, disks, seed, MAC, D), 600)
     if rc != 0:
         raise SystemExit("the VM: " + out[-800:])
     record_console()
-    say("the VM %s (%s, 3 GB, %d extra disks) is started on %s" % (VM, system, len(DISKS), VMHOST))
+    say("the VM %s (%s, %d MB, %d extra disks) is started on %s" % (VM, system, MEMORY, len(DISKS), VMHOST))
     address = [None]
     try:
         os.remove(os.path.join(S, "known_hosts"))
@@ -286,6 +290,7 @@ def up(system):
         on("%s dumpxml --inactive %s > /dev/shm/%s.xml && python3 -c 'import re,sys; p=sys.argv[1]; s=open(p).read(); "
            "open(p,\"w\").write(re.sub(r\"\\s*<sysinfo type=.fwcfg.>.*?</sysinfo>\", \"\", s, flags=re.S))' /dev/shm/%s.xml "
            "&& %s define /dev/shm/%s.xml >/dev/null; rm -f /dev/shm/%s.xml %s/vm.ign" % (V, VM, VM, VM, V, VM, VM, D))
+        vm("systemctl mask --now zincati.service")      # (Kiwi's own media set its updates; here it fetched one and restarted in the middle of a step)
     else:
         vm("cloud-init status --wait >/dev/null 2>&1; true", 300)
         on("%s detach-disk %s vdz --live --config >/dev/null 2>&1; %s detach-disk %s vdz --config >/dev/null 2>&1" % (V, VM, V, VM))      # the seed: read, and out

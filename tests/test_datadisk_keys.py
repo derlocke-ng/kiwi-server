@@ -138,8 +138,8 @@ class OnTheMachine(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.t, ignore_errors=True)
         for d in ("bin", "keys", "dev", "mapper", "mnt", "run", "etc", "sbin", "units"):
             os.makedirs(os.path.join(self.t, d))
-        for tool in TOOLS:
-            write(os.path.join(self.t, "bin", tool), "#!/bin/sh\nexec %s %s %s \"$@\"\n" % (sys.executable, os.path.join(HERE, "fake_data_disks.py"), tool))
+        for tool in TOOLS + (("gnudd",) if shutil.which("gnudd") else ()):         # (Ubuntu 26.04 has GNU's dd by that name)
+            write(os.path.join(self.t, "bin", tool), "#!/bin/sh\nexec %s %s %s \"$@\"\n" % (sys.executable, os.path.join(HERE, "fake_data_disks.py"), tool.replace("gnudd", "dd")))
             os.chmod(os.path.join(self.t, "bin", tool), 0o755)
         fake_token.reader(os.path.join(self.t, "bin"), 'clevis luks read-slot -d "$1" -s "$2"')
         self.state = os.path.join(self.t, "state.json")

@@ -989,7 +989,7 @@ class TestTheAgent(Harness):
         # writable for others: put right
         os.chmod(path, 0o666)
         self.apply()
-        self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o644")
+        self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o600")
         # emptied and deleted, as before
         self.w("sys/kiwi-killswitch/network.json", "")
         self.apply()
@@ -2294,7 +2294,7 @@ class TestTheQuietWatch(Harness):
             self.w("sys/kiwi-killswitch/network.json", "{}\n")
         policy = os.path.join(self.t, "sys/kiwi-killswitch/network.json")
         self.looks_again("the kill switch's file", mine, lambda: '"version": 2' in self.read("sys/kiwi-killswitch/network.json"))
-        self.looks_again("its mode", lambda: os.chmod(policy, 0o666), lambda: os.stat(policy).st_mode & 0o777 == 0o644)
+        self.looks_again("its mode", lambda: os.chmod(policy, 0o666), lambda: os.stat(policy).st_mode & 0o777 == 0o600)
 
         def endpoint():
             self.w("nmfiles/kiwi-home", self.read("nmfiles/kiwi-home").replace("endpoint=203.0.113.10", "endpoint=198.51.100.9"))

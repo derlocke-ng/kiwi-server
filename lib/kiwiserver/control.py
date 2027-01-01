@@ -4981,7 +4981,12 @@ class Control:
         if not used or (not now and self._roles_looked > self.clock() - interval):
             return
         self._roles_looked = self.clock()
-        for who in live if self.roles_read(preview=not now and bool(self.admin_client()) and self.has_accounts()) else []:
+        accounts = bool(self.admin_client()) and self.has_accounts()
+        remember = False
+        if accounts and getattr(self, "join_logins", None):
+            with contextlib.suppress(KiwiError, OSError):
+                remember = self.join_logins.factors_due()
+        for who in live if self.roles_read(preview=not now and accounts, remember=remember) else []:
             if not self.account_role(who[8:]):
                 self.sessions_end(who[8:], "no role any more, or disabled")
 
@@ -6788,18 +6793,19 @@ class Control:
         for n in sorted(had - set(groups) - {said}):        # (every login of theirs, also one a shared computer has not fetched yet)
             self.sessions_end(n, "no role any more, or disabled")
 
-    def roles_read(self, preview=False):
+    def roles_read(self, preview=False, remember=False):
         """The roles asked of the accounts and kept. KiwiError when they do not answer; an empty list is no answer
         either (the accounts' script gives one when Kanidm says nothing): what was read last stays. True: read."""
         from . import may, scim
         self.accounts_anew("list")
-        if preview:
+        report = None
+        if preview or remember:
             # The scheduled read can bring the same list with credentials checked for the settings preview.
             # A failed check must never interfere with reading roles.
             kept = self._accounts_kept
             with contextlib.suppress(KiwiError, OSError, ValueError, TypeError, KeyError, AttributeError):
-                people, _ = self.admin_login.report()
-                kept[("list",)] = (self.clock() + 30, people)
+                report, _ = self.admin_login.report(remember)
+                kept[("list",)] = (self.clock() + 30, report["people"])
         people = self.accounts_read("list") or []
         if not people:
             return False
@@ -6812,6 +6818,9 @@ class Control:
         # (before the roles: a new person of a name does not lend theirs to the old one's controllers)
         self._persons_ids({p["name"][0]: p["uuid"][0] for p in people if p.get("name") and p.get("uuid")})
         self._roles_put(groups)
+        if remember and report and report.get("required") is False and report["people"] is people:
+            with contextlib.suppress(OSError):
+                self.join_logins.note_factors(report.get("sums"), groups)
         return True
 
     def role_note(self, name, group=None, on=False):

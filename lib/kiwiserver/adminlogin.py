@@ -135,8 +135,9 @@ class Switch:
             return check("account", "Your account", "missing", "Log in again to change this", login=True)
         return check("account", "Your account", "missing", "Log in with your own admin account", login=True)
 
-    def report(self):
-        answer = self.c.accounts("factors")
+    def report(self, sums=False):
+        """`sums`: with a sum over each one's ways to log in as well (JoinLogins.note_factors), which asks the accounts once more a person."""
+        answer = self.c.accounts("factors", "sums") if sums else self.c.accounts("factors")
         data = factors(answer)
         passwords = answer.get("password_factors")
         missing = None
@@ -146,7 +147,7 @@ class Switch:
                        and not passwords.get(n, p.get("passkeys") or p.get("attested_passkeys"))]
         with self.reading:
             self.without = missing
-        return answer["people"], data
+        return answer, data
 
     def note_factor(self, name, missing):
         with self.reading:

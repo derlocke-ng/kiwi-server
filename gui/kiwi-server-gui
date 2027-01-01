@@ -8050,7 +8050,8 @@ class JoinDialog(Adw.Dialog):
         names = [n for n in by if n not in ("admin", "recovery")] + (["another admin"] if "admin" in by else [])
         self.key_group.set_visible(state == "yes" and "recovery" in by)
         self.say({"asked": "Log in in the browser. This computer's fingerprint: %s" % self.fingerprint,
-                  "yes": "Logged in. %s says yes to this computer, when it shows the fingerprint %s." % (
+                  "yes": "Logged in. %s%s says yes to this computer, when it shows the fingerprint %s." % (
+                      uimod.NEW_FACTOR + " " if got.get("reason") == "new-factor" else "",
                       uimod.capital(" or ".join(names)) if names else "The recovery key", self.fingerprint),
                   "closed": "The secret store is closed. An admin's phone or computer opens it.",
                   "wrong-key": "That is not this network's recovery key."}.get(state) or self.note.get_label(), state == "wrong-key")

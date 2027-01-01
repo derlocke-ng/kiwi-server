@@ -1452,15 +1452,30 @@ class TestRoutes(WebBase):
         self.assertIn('formaction="/api/machines/papaya/backups/download"', body)
         self.assertEqual(self.ask("/api/machines/papaya/backups/ls", {"q": json.dumps({"app": "cloud"}), "csrf": "x"})[:2], (303, "/login"))
 
-    def test_backups_says_open_in_a_browser_and_not_in_kiwi_yet(self):
-        """Kiwi draws the page's places in its own widgets and knows none of a backup's files: no button there that leads nowhere."""
+    def test_backups_says_open_in_a_browser_and_in_a_kiwi_that_can_draw_it(self):
+        """Kiwi draws the page's places in its own widgets. One that does not say it knows a backup's files has no button that leads nowhere."""
         self.assertIn('action="/api/machines/papaya/backups/open"', self.ask("/backups")[1])
         import urllib.request
-        req = urllib.request.Request(self.url + "/backups", headers={"Accept": "application/json", "Authorization": "Bearer " + self.c._controller_token("pixel")})
-        with urllib.request.urlopen(req, timeout=20) as r:
-            said = r.read().decode()
-        self.assertIn("papaya", said)
-        self.assertNotIn("backup-open", said)
+        token = self.c._controller_token("pixel")
+        for can, there in ((None, False), ("new-account", False), ("files", True), ("new-account, files,more", True)):
+            headers = dict({"Accept": "application/json", "Authorization": "Bearer " + token}, **({"X-Kiwi-Can": can} if can else {}))
+            with urllib.request.urlopen(urllib.request.Request(self.url + "/backups", headers=headers), timeout=20) as r:
+                said = json.load(r)
+            self.assertIn("papaya", json.dumps(said))
+            self.assertEqual("backup-open" in json.dumps(said), there, can)
+            if there:       # (and the way it goes, not a button without one)
+                self.assertTrue([v for k, v in said["acts"].items() if k.startswith("backup-open:") and v], said["acts"])
+        # what it opens comes as a place too, each button with its way, when the form is sent as the page sends it
+        import urllib.parse
+        sys.path.insert(0, os.path.join(HERE, "drills"))
+        import madeup
+        for where, q, way in (("open", "{}", "backup-files:"), ("ls", madeup.in_backup("anna/files/Photos"), "backup-get:")):
+            for can in ("files", ""):
+                req = urllib.request.Request(self.url + "/api/machines/papaya/backups/" + where, data=urllib.parse.urlencode({"q": q}).encode(), headers={
+                    "Accept": "application/json", "Authorization": "Bearer " + token, "X-Kiwi-Can": can})
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    said = json.load(r)
+                self.assertEqual(bool([v for k, v in said["acts"].items() if k.startswith(way) and v]), bool(can), (where, can, said["acts"]))
 
     def test_a_name_is_text_on_the_page_whatever_it_says(self):
         from kiwiserver import uihtml

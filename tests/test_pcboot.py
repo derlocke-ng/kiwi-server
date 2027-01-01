@@ -455,6 +455,14 @@ exit 0
                 self.assertEqual(self.contents("etc/passwd"), root)
                 self.assertFalse((self.image / "usr/sbin/sshd").exists())
 
+    def test_fedora_skips_kdump_images(self):
+        for settings in ("outfile=/boot/initramfs-6.1kdump.img", 'network="network-manager kdumpbase"'):
+            with self.subTest(settings=settings):
+                script = self.fedora().replace("if check;", settings + "\nif check;")
+                self.skipped(script)
+                self.assertFalse((self.image / "etc/kiwi-boot/host_key").exists())
+                shutil.rmtree(self.image)
+
     def test_fedora_skips_rescue_images(self):
         for settings in ("kernel=0-rescue-1234", "outfile=/boot/initramfs-0-rescue-1234.img",
                          'hostonly=; network="network-manager rescue"'):

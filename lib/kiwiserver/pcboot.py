@@ -204,8 +204,9 @@ kiwi_install() (
     if [ -f "$s/kernels" ]; then grep -qxF -e all -e "${kernel:-}" "$s/kernels" || return 1; fi
     # A rescue image can outlive every key in it.
     case ${kernel:-} in 0-rescue-*) return 1 ;; esac
-    case ${output##*/} in 0-rescue-*|initramfs-0-rescue-*) return 1 ;; esac
+    case ${output##*/} in 0-rescue-*|initramfs-0-rescue-*|*kdump.img) return 1 ;; esac
     dracut_module_included rescue && return 1
+    dracut_module_included kdumpbase && return 1
     dracut_module_included sshd && return 1
     set -- "$d@BOOT@/host_key" "$d@BOOT@/authorized_keys" "$d@BOOT@/sshd_config" \
         "$d/etc/kiwi-shadow" "$d@UNLOCK@" "$d/etc/systemd/system/kiwi-pc-ssh@.service"
@@ -291,16 +292,28 @@ REPORT = {
     "boot_ssh_why": "profile|image|boot-system|no-disk|other-ssh|room|packages|build",
 }
 
-FACTS = r'''
-if [ -s /var/lib/kiwi-client/ssh.state ]; then
+_STATUS = r'''
     echo "boot_ssh $(cat /var/lib/kiwi-client/ssh.state)"
     [ ! -s /var/lib/kiwi-client/ssh.public ] || echo "boot_ssh_key $(cat /var/lib/kiwi-client/ssh.public)"
     [ ! -s /var/lib/kiwi-client/ssh.digest ] || echo "boot_ssh_keys $(cat /var/lib/kiwi-client/ssh.digest)"
     [ ! -s /var/lib/kiwi-client/ssh.why ] || echo "boot_ssh_why $(cat /var/lib/kiwi-client/ssh.why)"
+'''
+
+FACTS = r'''
+if [ -s /var/lib/kiwi-client/ssh.report ]; then
+    cat /var/lib/kiwi-client/ssh.report
+elif [ -s /var/lib/kiwi-client/ssh.state ]; then
+''' + _STATUS + r'''
+elif [ -s /var/lib/kiwi-client/ssh.pending ] || [ -s /var/lib/kiwi-client/ssh.request ]; then
+    echo "boot_ssh waiting"
 fi
 '''
 
 _AGENT = r'''
+pc_status() {
+    if [ ! -s "$st/ssh.state" ]; then echo "boot_ssh waiting"; return; fi
+''' + _STATUS + r'''
+}
 pc_note() {     # NAME VALUE, including multi-line values
     local path=$st/ssh.$1
     [ -f "$path" ] && [ "$(cat "$path")" = "$2" ] && return 0
@@ -317,6 +330,16 @@ pc_keys() {
     sorted=$(sort -u <<< "$keys") || return 1
     [ "${#keys}" = "${#sorted}" ] && printf '%s\n' "$sorted"
 }
+pc_control() {
+    local field addr
+    local -a candidates
+    while read -r field page addresses || [ -n "$field" ]; do
+        [ "$field" = control ] && pc_page "$page" || continue
+        read -ra candidates <<< "$addresses"
+        for addr in "${candidates[@]}"; do pc_address "$addr" && return 0; done
+    done < "$1"
+    return 1
+}
 pc_request() {  # Read just the signed Boot SSH section. Nothing here is sourced.
     local line wish='' keys='' pin='' page addresses profile ca=''
     while IFS= read -r line; do
@@ -331,31 +354,35 @@ pc_request() {  # Read just the signed Boot SSH section. Nothing here is sourced
         esac
     done < <(grep '^boot_ssh' "$1")
     case $wish in
-        on) [ -n "$keys" ] && ca=$(base64 -w0 < "$d/ca.pem") || return 1 ;;
+        on) [ -n "$keys" ] && pc_control "$1" && ca=$(base64 -w0 < "$d/ca.pem") || return 1 ;;
         off) [ -z "$keys$pin" ] || return 1 ;;
         *) return 1 ;;
     esac
-    read -r page addresses <<< "$(sed -n 's/^control //p' "$1" | head -n 1)"
     profile=$(sha256sum < "$1") || return 1
     printf '%s\n' "$wish" "${profile%% *}" "$pin" "$page" "$addresses" "$ca" "$keys"
 }
 pc_profile() (
     export LC_ALL=C
     umask 077
-    grep -Eq '^boot_ssh([[:space:]]|$)' "$1" || exit 0
+    grep -Eq '^boot_ssh(_keys|_pin)?([[:space:]]|$)' "$1" || exit 0
     local request
     if ! request=$(pc_request "$1" 2>/dev/null); then
-        pc_note why profile && pc_note state failed
+        request=$(sha256sum < "$1") || exit 1
+        pc_note pending $'invalid\n'"${request%% *}"
         exit
     fi
-    if [[ $request == off$'\n'* ]] && [ ! -s "$st/ssh.want" ] && [ ! -e "$st/ssh.pending" ]; then
+    if [[ $request == off$'\n'* ]] && ! pc_present; then
         rm -f "$st/ssh.why" "$st/ssh.state"; exit
     fi
-    pc_note pending "$request" && pc_reconcile
+    pc_note pending "$request"
 )
 pc_resume() {
-    local request=$st/ssh.pending
+    local request=$st/ssh.request
     [ -s "$request" ] || return 0
+    if [ "$(head -n 1 "$request")" = invalid ]; then
+        rm -f "$st/ssh.want" && pc_note why profile
+        return
+    fi
     if [ "$(sed -n 2p "$request")" != "$(cat "$st/ssh.profile" 2>/dev/null)" ] || grep -qsx profile "$st/ssh.why"; then
         rm -f "$st/ssh.why" "$st/ssh.tried" || return 1
     fi
@@ -364,7 +391,7 @@ pc_resume() {
         pc_note profile "$(sed -n 2p "$request")" || return 1
     # A previous off note may predate a partly completed reinstallation.
     if grep -qx off "$st/ssh.want"; then pc_note state removing || return 1; fi
-    rm -f "$request"
+    return 0
 }
 pc_system() {
     reason=image
@@ -376,6 +403,37 @@ pc_system() {
             command -v nmcli >/dev/null && compgen -G '/usr/lib/dracut/modules.d/*network-manager' >/dev/null; then
         system=fedora prefix=initramfs- suffix=.img
     else return 1; fi
+}
+pc_package() {
+    local output rc
+    output=$(timeout -k 30 600 "$@" 2>&1) && return 0
+    rc=$?
+    local busy='(could not|failed to|unable to) (get |obtain |acquire )?.*lock|lock.*(held|busy)|another (app|process)|waiting for process'
+    if [ "$rc" = 200 ] || grep -Eqi "$busy" <<< "$output"; then
+        reason=busy
+    fi
+    return 1
+}
+pc_fedora_package() {
+    local unit rc=0
+    local -a disabled=() stopped=()
+    rpm -q openssh-server >/dev/null && return 0
+    for unit in sshd.socket sshd.service; do
+        systemctl is-enabled --quiet "$unit" || disabled+=("$unit")
+        systemctl is-active --quiet "$unit" || stopped+=("$unit")
+    done
+    if ! pc_package dnf -y -q --setopt=exit_on_lock=True install openssh-server; then
+        [ "$reason" != busy ] && rpm -q openssh-server >/dev/null || return 1
+        rc=1
+    fi
+    # A preset can enable the socket independently of the service.
+    for unit in "${stopped[@]}"; do
+        if systemctl is-active --quiet "$unit"; then systemctl stop "$unit" || rc=1; fi
+    done
+    for unit in "${disabled[@]}"; do
+        if systemctl is-enabled --quiet "$unit"; then systemctl disable "$unit" || rc=1; fi
+    done
+    return "$rc"
 }
 pc_preflight() {
     local dev uuid free path
@@ -395,21 +453,24 @@ pc_preflight() {
     reason=room
     # A cut can leave the private image taking up the very space needed to retry.
     if [ -e "$st/ssh.active" ] && compgen -G '/boot/.kiwi-boot.????????' >/dev/null; then
-        (boot_lock && pc_discard) || return 1
+        (boot_lock && pc_discard) || { reason=busy; return 1; }
     fi
     # The current image stays in place. Allow 32 MiB for the network and SSH.
     free=$(room) && [ "$free" -ge 32768 ] || return 1
     for path in /boot/"$prefix"*"$suffix"; do
-        [ -f "$path" ] || continue
-        case ${path##*/} in initramfs-0-rescue-*|*kdump.img|*.new) continue ;; esac
+        [ -f "$path" ] && [ ! -L "$path" ] || continue
+        local version=${path##*/}
+        version=${version#"$prefix"}; version=${version%"$suffix"}
+        case $version in 0-rescue-*|*kdump|*.new) continue ;; esac
+        pc_modules "$version" || continue
         [ "$free" -ge "$(pc_need "$path")" ] || return 1
     done
     reason=packages
     if [ "$system" = debian ]; then
         dpkg-query -W -f='${db:Status-Status}' dropbear-bin 2>/dev/null | grep -qx installed ||
-            DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends dropbear-bin || return 1
+            DEBIAN_FRONTEND=noninteractive pc_package apt-get -o DPkg::Lock::Timeout=0 install -y -q --no-install-recommends dropbear-bin || return 1
     else
-        rpm -q openssh-server >/dev/null || dnf -y -q install openssh-server || return 1
+        pc_fedora_package || return 1
     fi
     reason=build
 }
@@ -442,33 +503,114 @@ pc_authorized() {
 pc_install() {
     pc_preflight && pc_host || return 1
     state=waiting
-    [ "$(cat "$st/ssh.pin")" = "SHA256:$fingerprint" ] || return 0
+    if [ "$(cat "$st/ssh.pin")" != "SHA256:$fingerprint" ]; then rm -f "$st/ssh.digest"; return; fi
     pc_images
 }
+pc_inputs() {
+    {
+        echo "$VERSION"
+        cat /proc/sys/kernel/random/boot_id
+        if [ "${1:-}" = queued ] && [ -s "$st/ssh.pending" ]; then cat "$st/ssh.pending"
+        elif [ -s "$st/ssh.request" ]; then cat "$st/ssh.request"
+        else cat "$st/ssh.want" "$st/ssh.profile"; fi
+        if [ -s /run/kiwi-pc-ssh/ready ]; then cat /run/kiwi-pc-ssh/ready; fi
+        if [ "${1:-}" = queued ] && [ -s "$st/ssh.network" ]; then cat "$st/ssh.network"
+        elif [ -s "$st/ssh.away" ]; then cat "$st/ssh.away"; fi
+    } | sha256sum
+}
+pc_tree() {
+    find /boot/ -mindepth 1 -maxdepth 1 -printf '%f %s %T@\0' | sort -z | sha256sum
+}
+pc_retry_later() {
+    [ -e "$st/ssh.tried" ] && [ "$1" = "$(cat "$st/ssh.done" 2>/dev/null)" ] || return 1
+    if grep -qsx room "$st/ssh.failure"; then
+        [ -n "$(find "$st/ssh.tried" -mmin -60)" ] && [ "$(room)" -le "$(cat "$st/ssh.free")" ] &&
+            [ "$(pc_tree)" = "$(cat "$st/ssh.tree")" ]
+    else
+        [ -n "$(find "$st/ssh.tried" -mmin -1440)" ]
+    fi
+}
+pc_failed() {
+    if ! grep -qsx "$reason" "$st/ssh.failure"; then
+        say "Boot SSH could not finish ($reason)."
+        pc_note failure "$reason" || return 1
+    fi
+    if [ "$reason" = room ]; then pc_note free "$(room)" || return 1; fi
+    touch "$st/ssh.tried"
+}
+pc_current() {
+    [ ! -s "$st/ssh.pending" ] || cmp -s "$st/ssh.pending" "$st/ssh.request"
+}
+pc_requested() {
+    [ -s "$st/ssh.pending" ] || [ -s "$st/ssh.want" ] || [ -s "$st/ssh.request" ] || [ -s "$st/ssh.network" ] || [ -s "$st/ssh.away" ]
+}
+pc_present() {
+    pc_requested || [ -e "$st/ssh.active" ] || [ -e @SOURCE@/host_key ]
+}
+pc_job() (
+    pc_requested || exit 0
+    export LC_ALL=C
+    set -o pipefail
+    exec 8>/run/kiwi-client-boot-ssh.lock && flock -n 8 || exit 0
+    local inputs
+    inputs=$(pc_inputs queued) || exit 0
+    if [ "$inputs" = "$(cat "$st/ssh.done" 2>/dev/null)" ]; then
+        if [ -e "$st/ssh.tried" ]; then pc_retry_later "$inputs" && exit 0
+        elif [ "$(pc_tree)" = "$(cat "$st/ssh.tree" 2>/dev/null)" ]; then exit 0; fi
+    fi
+    exec 8>&-
+    systemd-run --quiet --collect --unit=kiwi-client-boot-ssh "$0" boot-ssh >/dev/null 2>&1 || true
+)
 pc_reconcile() (
-    [ -s "$st/ssh.pending" ] || [ -s "$st/ssh.want" ] || [ -s "$st/ssh.why" ] || exit 0
     umask 077
     export LC_ALL=C
     local pc=@SOURCE@ system prefix suffix source mapper public fingerprint reason=build state=failed
+    local t inputs tree err=$st/ssh.err
     set -o pipefail
-    local t
-    pc_resume || exit 1
-    grep -qsx profile "$st/ssh.why" && { pc_note state failed; exit; }
-    if grep -qsx off "$st/ssh.want" && grep -qsx off "$st/ssh.state"; then exit 0; fi
-    [ -z "$(find "$st/ssh.tried" -mmin -1440 2>/dev/null)" ] || exit 0
-    if [ "$(cat "$st/ssh.want")" = off ]; then
-        state=removing
-        pc_remove || { pc_note state removing && touch "$st/ssh.tried"; exit; }
-    elif ! pc_install; then
-        rm -f "$st/ssh.digest"
-        pc_note why "$reason" && pc_note state failed && touch "$st/ssh.tried"; exit
+    if [ "${1:-}" != leave ]; then
+        exec 8>/run/kiwi-client-boot-ssh.lock && flock -n 8 || exit 0
     fi
-    rm -f "$st/ssh.why" "$st/ssh.tried"
-    pc_note state "$state"
+    pc_requested || exit 0
+    # Reports read a single snapshot while a build changes the individual notes.
+    [ -s "$st/ssh.report" ] || pc_note report "$(pc_status)" || exit 1
+    if [ -s "$st/ssh.pending" ]; then mv -f "$st/ssh.pending" "$st/ssh.request" || exit 1; fi
+    if [ -s "$st/ssh.network" ]; then mv -f "$st/ssh.network" "$st/ssh.away" || exit 1; fi
+    inputs=$(pc_inputs) || exit 1
+    pc_retry_later "$inputs" && exit 0
+    rm -f "$st/ssh.done" || exit 1
+    pc_resume || exit 1
+    if grep -qsx profile "$st/ssh.why"; then
+        state=failed reason=profile
+    elif grep -qsx off "$st/ssh.want"; then
+        state=removing
+        pc_remove || { [ "$reason" != busy ] || exit 0; }
+    elif ! pc_install; then
+        [ "$reason" != busy ] || exit 0
+        rm -f "$st/ssh.digest"
+        pc_note why "$reason" || exit 1
+        state=failed
+    fi
+    pc_current || exit 0
+    if [ -s "$st/ssh.away" ] && [ "$state" != failed ] && [ "$state" != removing ]; then
+        if away_boot "$(cat "$st/ssh.away")" worker; then
+            rm -f "$st/ssh.away" "$err" || exit 1
+            inputs=$(pc_inputs) || exit 1
+        else
+            [ "$?" != 75 ] || exit 0
+            reason=build state=failed
+            pc_note why "$reason" || exit 1
+        fi
+    fi
+    case $state in
+        failed|removing) pc_failed || exit 1 ;;
+        *) rm -f "$st"/ssh.{why,tried,failure,free} || exit 1 ;;
+    esac
+    pc_note state "$state" && pc_note report "$(pc_status)" || exit 1
+    tree=$(pc_tree) && pc_note tree "$tree" && pc_note "done" "$inputs"
 ) </dev/null >/dev/null 2>&1
 '''
 
-SH = (images.room("/boot") + _AGENT.replace("@SOURCE@", SOURCE).replace("@PUBLIC@", PUBLIC.replace(" ", r"\ "))
+SH = (images.room("/boot") + awayboot.CONTROL + _AGENT.replace("@SOURCE@", SOURCE).replace("@PUBLIC@", PUBLIC.replace(" ", r"\ "))
       .replace("@DROPBEAR@", shlex.quote(ssh.dropbear_controller("").rstrip())).replace("@OPENSSH@", shlex.quote(ssh.openssh_controller("").rstrip())))
 
 
@@ -488,6 +630,12 @@ _DEBIAN = _debian("")
 _FEDORA = _fedora("", "/dev/KIWI_SOURCE", "/dev/mapper/KIWI_MAPPER")
 
 _IMAGES = r'''
+boot_lock() {
+    [ -z "${KIWI_BOOT_LOCKED:-}" ] || return 0
+    exec 9>>@LOCK@ || return 1
+    flock -n 9 || { reason=busy; return 1; }
+    export KIWI_BOOT_LOCKED=1
+}
 pc_files() {
     local page addresses
     pc_note active "$system" || return 1
@@ -527,6 +675,7 @@ pc_inspect() {  # path: none, network alone, old, or the actual mark
 }
 pc_verified() {
     local listing
+    [ "$(stat -c %a "$1")" = 600 ] || return 1
     listing=$(pc_list "$1") && pc_console || return 1
     if [ -z "${pc_removing:-}" ] || away_bound; then grep -qxF etc/kiwi-away/loop <<< "$listing" || return 1
     elif grep -qxF etc/kiwi-away/loop <<< "$listing"; then return 1; fi
@@ -534,21 +683,60 @@ pc_verified() {
         ! grep -qE '^etc/kiwi-boot/|kiwi-pc-ssh' <<< "$listing" || return 1
         echo etc/kiwi-boot/0
     else
-        grep -qxF etc/kiwi-boot/host_key <<< "$listing" && printf '%s\n' "$listing"
+        pc_current && grep -qxF etc/kiwi-boot/host_key <<< "$listing" && printf '%s\n' "$listing"
     fi
 }
 pc_make() {
-    if [ "$system" = debian ]; then mkinitramfs -o "$i" "$v"
-    else dracut -f "$i" "$v"; fi
+    if [ "$system" = debian ]; then timeout -k 30 900 mkinitramfs -o "$i" "$v"
+    elif [[ $i == *kdump.img ]]; then timeout -k 30 900 dracut -f "$i" "$v" --add kdumpbase
+    else timeout -k 30 900 dracut -f "$i" "$v"; fi
 }
 pc_need() {
     local bytes=0
     if [ -f "$1" ]; then bytes=$(stat -c %s "$1") || return 1; fi
-    echo $((bytes / 1024 + 32768))
+    local extra=32768
+    if [ -n "${pc_removing:-}" ]; then extra=4096; fi
+    echo $(((bytes + 1023) / 1024 + extra))
 }
 pc_discard() {
     # As in private_build, only while holding boot_lock.
     rm -rf -- /boot/.kiwi-boot.????????
+}
+pc_modules() {
+    [ -d "/lib/modules/$1" ] || [ -d "/usr/lib/modules/$1" ]
+}
+pc_orphan() {  # VERSION IMAGE. Only a complete listing can identify a stranded key.
+    local path=$2 listing sig kernel
+    [ -f "$path" ] && [ ! -L "$path" ] || return 0
+    [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._+~-]*$ ]] || return 1
+    sig=$(stat -c '%d:%i:%s:%y:%z' "$path") || return 1
+    listing=$(pc_list "$path") && [ -n "$listing" ] || return 1
+    grep -qxF etc/kiwi-boot/host_key <<< "$listing" || return 0
+    for kernel in /boot/{vmlinuz,vmlinux,Image}-"$1"{,.bak,.dpkg-bak,.dpkg-old,.old-dkms}; do
+        if [ -e "$kernel" ] || [ -L "$kernel" ]; then
+            grep -qsxF "$path" "$st/ssh.blocked" || say "Boot SSH kept $path because its kernel has no modules."
+            blocked+="$path"$'\n'
+            return 0
+        fi
+    done
+    ! pc_modules "$1" && [ "$sig" = "$(stat -c '%d:%i:%s:%y:%z' "$path")" ] || return 1
+    rm -- "$path" && sync -f /boot/ || return 1
+    say "Boot SSH removed $path because its kernel and modules are gone."
+}
+pc_kdump() {
+    local path name version listing
+    for path in /boot/initramfs-*kdump.img; do
+        [ -f "$path" ] && [ ! -L "$path" ] || continue
+        name=${path##*/}; name=${name#initramfs-}
+        version=${name%kdump.img}; version=${version%-}
+        case $version in 0-rescue-*) continue ;; esac
+        if ! pc_modules "$version"; then pc_orphan "$version" "$path" || return 1; continue; fi
+        listing=$(pc_list "$path") && [ -n "$listing" ] || return 1
+        grep -qxF etc/kiwi-boot/host_key <<< "$listing" || continue
+        # Queue the cleanup after pc_files has replaced any older dracut module.
+        backup[$name]=$version
+        echo "$name" >> "$t/all" || return 1
+    done
 }
 pc_scan() {
     local boots='' f v path sig result cache
@@ -559,19 +747,33 @@ pc_scan() {
     if [ "$system" = debian ]; then
 @DEB_KERNELS@    else
 @RPM_KERNELS@    fi
-    kernels && [ -s "$t/all" ] || return 1
-    newest=$(tail -n 1 "$t/all")
+    kernels || return 1
+    newest=
+    while IFS= read -r v; do
+        case $v in 0-rescue-*|*kdump) continue ;; esac
+        path=/boot/$prefix$v$suffix
+        [ ! -L "$path" ] || continue
+        if ! pc_modules "$v"; then pc_orphan "$v" "$path" || return 1; continue; fi
+        newest=$v
+        echo "$v" || return 1
+    done < "$t/order" > "$t/all"
     # Package updates can leave bootable copies, including hard links.
     for f in /boot/"$prefix"*"$suffix".{bak,dpkg-bak,dpkg-old,old-dkms}; do
-        [ -f "$f" ] || continue
+        [ -f "$f" ] && [ ! -L "$f" ] || continue
         v=${f##*/}; v=${v#"$prefix"}
-        f=${v%.*}
-        backup[$v]=${f%"$suffix"}
+        f=${v%.*}; f=${f%"$suffix"}
+        case $f in 0-rescue-*|*kdump) continue ;; esac
+        if ! pc_modules "$f"; then pc_orphan "$f" "/boot/$prefix$v" || return 1; continue; fi
+        backup[$v]=$f
         echo "$v" >> "$t/all" || return 1
     done
+    if [ "$system" = fedora ]; then pc_kdump || return 1; fi
+    if [ -n "$blocked" ]; then pc_note blocked "${blocked%$'\n'}" || return 1
+    else rm -f "$st/ssh.blocked"; fi
     cache=$(cat "$st/ssh.seen" 2>/dev/null)
     while IFS= read -r v; do
         [[ $v =~ ^[A-Za-z0-9][A-Za-z0-9._+~-]*$ ]] || return 1
+        if [[ $system == fedora && $v == *kdump.img ]]; then have[$v]=old; continue; fi
         path=/boot/$prefix$v
         [ -n "${backup[$v]:-}" ] || path+=$suffix
         if [ ! -e "$path" ]; then have[$v]=none; continue; fi
@@ -583,33 +785,45 @@ pc_scan() {
         have[$v]=$result
         echo "$sig $result" >> "$t/seen" || return 1
     done < "$t/all"
-    pc_note seen "$(cat "$t/seen" 2>/dev/null)"
+    mv -f "$t/order" "$t/known" && pc_note seen "$(cat "$t/seen" 2>/dev/null)"
+}
+pc_stable() {
+    # A package can put down another kernel before its image builder takes the lock.
+    kernels || return 1
+    if grep -qvxFf "$t/known" "$t/order"; then reason=busy; return 1; fi
 }
 pc_has_ssh() {
     case ${have[$1]} in none|network) return 1 ;; *) return 0 ;; esac
 }
 pc_build() {
-    local v name need failed=
+    local v name need expected failed=
     for v in "$@"; do
+        expected=$mark
+        if [[ $system == fedora && $v == *kdump.img ]]; then expected=0; fi
         if [ -n "${backup[$v]:-}" ]; then name=$prefix$v; v=${backup[$v]}
         else name=$prefix$v$suffix; fi
         need=$(pc_need "/boot/$name") || return 1
         if [ "$(room)" -lt "$need" ]; then reason=room; failed=yes
-        elif ! build_image "$v" "$name" "$need" "$mark"; then failed=yes; fi
+        elif ! build_image "$v" "$name" "$need" "$expected"; then failed=yes; fi
     done
     [ -z "$failed" ]
 }
 pc_images() {
     local newest mark boot tried built trial v allowed digest proved=
+    local blocked=
     local -A have=() backup=()
     local -a todo=()
     boot_lock || return 1
-    pc_scan || return 1
+    pc_scan && [ -n "$newest" ] || return 1
     boot=$(cat /proc/sys/kernel/random/boot_id) && [ -n "$boot" ] || return 1
     read -r built tried trial 2>/dev/null < "$st/ssh.built"
-    if [ -z "$trial" ] || [ -z "${have[$trial]:-}" ]; then trial=$newest; fi
+    if [ "$trial" != "$newest" ]; then
+        trial=$newest
+        grep -qsx all "$pc/kernels" || tried=
+    fi
     allowed=$trial
     for v in "${!have[@]}"; do
+        [[ $system != fedora || $v != *kdump.img ]] || continue
         if pc_has_ssh "$v" && [ "$v" != "$trial" ]; then allowed+=$'\n'${backup[$v]:-$v}; fi
     done
     # Package-triggered builds must also leave the fallback kernels alone.
@@ -632,13 +846,14 @@ pc_images() {
     if [ "${#todo[@]}" -gt 0 ]; then
         rm -f "$st/ssh.digest" && sync -f "$st" && pc_build "${todo[@]}" || return 1
     fi
+    [ -z "$blocked" ] && pc_stable || return 1
     digest=$(sha256sum < "$st/ssh.keys") && pc_note digest "${digest%% *}" || return 1
     if [ -n "$proved" ]; then state=on; else state=installed; fi
 }
 '''
 
-SH += (images.boot_lock(LOCK) + images.private_build("/boot", "pc_make", "pc_verified")
-       + _IMAGES.replace("@DEBIAN@", _agent_files(_DEBIAN)).replace("@FEDORA@", _agent_files(_FEDORA))
+SH += (images.private_build("/boot", "pc_make", "pc_verified")
+       + _IMAGES.replace("@LOCK@", LOCK).replace("@DEBIAN@", _agent_files(_DEBIAN)).replace("@FEDORA@", _agent_files(_FEDORA))
        .replace("@DEB_KERNELS@", images.kernels("/boot", "initrd.img-"))
        .replace("@RPM_KERNELS@", images.kernels("/boot", "initramfs-", ".img")))
 
@@ -651,9 +866,11 @@ def _remove_files(files):
 SH += r'''
 pc_clean_images() {
     local mark=0 v newest pc_removing=yes
+    local blocked=
     local -A have=() backup=()
     local -a todo=()
     pc_system && [ "$(cat "$st/ssh.active")" = "$system" ] && boot_lock || return 1
+    reason=build
     if [ "$system" = debian ]; then rm -f @DEBIAN@ || return 1
     else rm -f @FEDORA@ || return 1; fi
     rm -f "$pc"/{page,addresses,ca.pem,root,kernels} || return 1
@@ -662,28 +879,33 @@ pc_clean_images() {
     else
         away_files_gone && rm -f "$st"/boot.{sum,tried,failed,none} || return 1
     fi
-    sync -f "$pc" && pc_scan || return 1
+    sync -f "$d" && pc_scan || return 1
     while IFS= read -r v; do
         if pc_has_ssh "$v" || { [ "${have[$v]}" = network ] && ! away_bound; }; then todo+=("$v"); fi
     done < "$t/all"
-    pc_build "${todo[@]}" || return 1
+    pc_build "${todo[@]}" && [ -z "$blocked" ] && pc_stable || return 1
     if [ "$system" = debian ]; then rm -f /etc/initramfs-tools/conf.d/kiwi-pc-ssh{,.kiwi-new} || return 1
     else rm -f /etc/dracut.conf.d/kiwi-pc.conf{,.kiwi-new} || return 1; fi
     rm -f "$st/ssh.active" && sync -f "$st"
 }
 pc_remove() {
     pc_note state removing && rm -f "$st/ssh.digest" "$st/ssh.why" || return 1
+    if [ -n "${leaving:-}" ] && [ ! -e "$st/ssh.active" ] && [ -f "$pc/host_key" ]; then
+        pc_system && pc_note active "$system" || return 1
+    fi
     [ ! -e "$st/ssh.active" ] || pc_clean_images || return 1
     rm -f "$st"/ssh.{keys,pin,ca,control,built,seen,public} || return 1
     rm -f "$pc"/*.kiwi-new "$pc"/{kernels,host_key.new,host_key.new.pub,host_key} || return 1
     rmdir "$pc" 2>/dev/null
     state=off
 }
-pc_leave() {
-    [ -s "$st/ssh.want" ] || [ -s "$st/ssh.pending" ] || return 0
-    pc_note pending $'off\nleave' && rm -f "$st/ssh.tried" && pc_reconcile &&
+pc_leave() (
+    pc_present || return 0
+    exec 8>/run/kiwi-client-boot-ssh.lock && flock 8 || exit 1
+    local leaving=yes
+    pc_note pending $'off\nleave' && rm -f "$st/ssh.tried" "$st/ssh.network" "$st/ssh.away" && pc_reconcile leave &&
         grep -qx off "$st/ssh.state" && [ ! -e "$st/ssh.active" ]
-}
+)
 '''.replace("@DEBIAN@", _remove_files(_DEBIAN)).replace("@FEDORA@", _remove_files(_FEDORA))
 
 # away_boot owns the network files. While SSH is installed it uses the same
@@ -691,16 +913,29 @@ pc_leave() {
 SH += r'''
 pc_away() (
     local system prefix suffix newest v mark expected t reason pc=@SOURCE@
+    local blocked=
     local -A have=() backup=()
     local -a with=() without=()
     umask 077
     export LC_ALL=C
     set -o pipefail
-    pc_system && boot_lock || exit 1
+    pc_system || exit 1
+    boot_lock || exit 75
     [ "$(cat "$st/ssh.active")" = "$system" ] || exit 1
+    if grep -qsx removing "$st/ssh.state"; then
+        local pc_removing=yes
+        if away_bound; then "away_$system" || exit 1
+        else away_files_gone || exit 1; fi
+        pc_scan || exit 1
+        mapfile -t without < "$t/all"
+        mark=0
+        pc_build "${without[@]}"
+        exit
+    fi
     pc_scan && "away_$system" || exit 1
     expected=$(sh "$pc/mark" sum) && [[ $expected =~ ^[0-9a-f]{32}$ ]] || exit 1
     while IFS= read -r v; do
+        if [[ $system == fedora && $v == *kdump.img ]]; then without+=("$v"); continue; fi
         [ -z "${backup[$v]:-}" ] || continue
         if grep -qxF -e all -e "$v" "$pc/kernels"; then with+=("$v")
         elif pc_has_ssh "$v"; then exit 1

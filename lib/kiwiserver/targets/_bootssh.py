@@ -19,17 +19,18 @@ _RESTRICT = "no-agent-forwarding,no-X11-forwarding,no-pty,"
 # for its source in the initramfs itself. Never read the password here or
 # guess which disk failed from a list of several encrypted volumes.
 DEVICE = "kiwi-unlock-device"
+DISK_SOURCE = r"""    case $src in
+        UUID=?*) d=/dev/disk/by-uuid/${src#UUID=};;
+        PARTUUID=?*) d=/dev/disk/by-partuuid/${src#PARTUUID=};;
+        LABEL=?*) d=/dev/disk/by-label/${src#LABEL=};;
+        /dev/?*) d=$src;;
+"""
 _DISK_CHECK = r"""
 set -f; d=;
 while read -r name src rest; do
     case $name in ''|'#'*) continue;; esac;
     [ x$d = x ] || exit;
-    case $src in
-        UUID=?*) d=/dev/disk/by-uuid/${src#UUID=};;
-        PARTUUID=?*) d=/dev/disk/by-partuuid/${src#PARTUUID=};;
-        LABEL=?*) d=/dev/disk/by-label/${src#LABEL=};;
-        /dev/?*) d=$src;;
-        *) exit;;
+@DISK_SOURCE@        *) exit;;
     esac;
 done < @TABLE@;
 [ x$d != x ] || exit;
@@ -40,7 +41,7 @@ case $d in
     *) kind=disk;;
 esac;
 echo @DEVICE@ missing $kind
-"""
+""".replace("@DISK_SOURCE@", DISK_SOURCE)
 
 
 def dropbear_command(crypttab=CRYPTTAB):

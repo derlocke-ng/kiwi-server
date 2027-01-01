@@ -503,6 +503,7 @@ fits() {        # DEV POLICY [PROOF], once a key of the disk is proven: room for
     tang_fits "$1" "$2"
 }
 ''' + (awayboot.SH + pcboot.SH).strip("\n").replace("%", "%%") + r'''
+if [ "${1:-}" = boot-ssh ]; then pc_reconcile; exit; fi
 if [ "${1:-}" = prove-disk ]; then
     [ "$(id -u)" = 0 ] || { echo "Run sudo kiwi-client-agent prove-disk on this computer." >&2; exit 2; }
 fi
@@ -3263,7 +3264,7 @@ if [ -s "$st/away.slot" ] && { away_image || [ -e "$st/boot.failed" ] || [ -e "$
     dev=$(luks)
     [ -n "$dev" ] && away_gone "$dev" || disksay "The disk still has its binding for away from home."
 fi
-pc_reconcile
+pc_reporting=yes
 d="$d" timeout 45 bash "$d/facts.sh" > "$body" 2>/dev/null
 echo >> "$body" || exit 1
 # Only those results that went with this report can go once the control node answers.
@@ -3467,6 +3468,7 @@ if [ "$out" = 200 ]; then
 fi
 apps_job
 ks_job
+pc_job
 '''
 SERVICE = ("[Unit]\nDescription=kiwi-server: tell the network's control node how this computer is\n"
            "After=network-online.target\n\n[Service]\nType=oneshot\nExecStart=%s\n" % SCRIPT_PATH)

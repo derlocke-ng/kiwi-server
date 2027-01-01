@@ -19,15 +19,32 @@ does; a typed LUKS password is taken all the while and waits for nothing here.
   does not answer: this one tries the home's slot meanwhile."""
 import hashlib
 
-from .targets._bootssh import DISK_QUESTIONS, dropbear_options
+from .targets._bootssh import DISK_QUESTIONS, DISK_SOURCE, dropbear_options
 
 DIR = "/etc/kiwi-away"
 DRIVERS = ("rndis_host", "cdc_ether", "cdc_ncm")
 MARK = "http://away@"               # how the address of a public part begins in a disk's binding (away.policy)
 
+CONTROL = r'''pc_page() {
+    [[ $1 =~ ^https://([A-Za-z0-9][A-Za-z0-9.-]*)(:([0-9]{1,5}))?$ ]] || return 1
+    local port=${BASH_REMATCH[3]:-443}
+    (( 10#$port > 0 && 10#$port <= 65535 ))
+}
+pc_address() {
+    local octet='(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])'
+    local -a groups
+    [[ $1 =~ ^$octet(\.$octet){3}$ ]] && return 0
+    [[ $1 =~ ^[0-9a-fA-F:]+$ && ! $1 =~ [0-9a-fA-F]{5} && $1 != *:::* && $1 != *::*::* &&
+       $1 != :[!:]* && $1 != *[!:]: ]] || return 1
+    read -ra groups <<< "${1//:/ }"
+    if [[ $1 == *::* ]]; then (( ${#groups[@]} < 8 ))
+    else (( ${#groups[@]} == 8 )); fi
+}
+'''
+
 _SSH = r'''# The phone namespace never owns a listener. Cache replies only for this link.
 B=/etc/kiwi-boot
-ssh_enabled='' serving='' link='' next_probe=0 nearby=1
+ssh_enabled='' serving='' link='' next_probe=0 home_ip=''
 ssh_stop() {
     [ -n "$serving" ] || return 0
     if [ "$how" = nm ]; then systemctl stop "kiwi-pc-ssh@$serving.service" || return 1
@@ -35,27 +52,34 @@ ssh_stop() {
     serving=
 }
 wired() {
-    local c driver ip a b c3 d
+    local c driver ip
     for c in $(cards); do
         plugged "$c" && [ ! -e "/sys/class/net/$c/phy80211" ] && [ ! -e "/sys/class/net/$c/wireless" ] || continue
         driver=$(readlink "/sys/class/net/$c/device/driver")
         case ${driver##*/} in @DRIVERS@) continue ;; esac
         ip=$(ip -4 -o addr show dev "$c" scope global 2>/dev/null | awk '$3=="inet" {split($4,a,"/"); print a[1]; exit}')
-        [[ $ip =~ ^[1-9][0-9]{0,2}(\.[0-9]{1,3}){3}$ ]] || continue
-        IFS=. read -r a b c3 d <<< "$ip"
-        (( 10#$a < 224 && 10#$a != 127 && 10#$b < 256 && 10#$c3 < 256 && 10#$d < 256 )) || continue
+        if [ -n "$ip" ]; then
+            pc_address "$ip" && [[ $ip != *:* ]] && (( ${ip%%.*} > 0 && ${ip%%.*} < 224 && ${ip%%.*} != 127 )) || continue
+        else
+            ip=$(ip -6 -o addr show dev "$c" scope global 2>/dev/null |
+                awk '$3=="inet6" && tolower($4) ~ /^f[cd]/ && !/tentative|dadfailed/ {split($4,a,"/"); print a[1]; exit}')
+            private_address "$ip" || continue
+        fi
         echo "$c $ip $(cat "/sys/class/net/$c/ifindex") $(cat "/sys/class/net/$c/carrier_down_count" 2>/dev/null)"
-        return
     done
+}
+@CONTROL@private_address() {
+    pc_address "$1" && [[ $1 =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|[fF][cCdD][0-9a-fA-F]{2}:) ]]
 }
 page_answers() {
     local page host port=443 addr code pid
-    local -a pids=()
+    local -a pids=() addresses
     read -r page < "$B/page" || return 1
-    [[ $page =~ ^https://([A-Za-z0-9.-]+)(:([0-9]{1,5}))?$ ]] || return 1
+    pc_page "$page" || return 1
     host=${BASH_REMATCH[1]} port=${BASH_REMATCH[3]:-443}
-    for addr in $(cat "$B/addresses"); do
-        [[ $addr =~ ^[0-9a-fA-F.:]+$ ]] || continue
+    read -ra addresses < "$B/addresses" || return 1
+    for addr in "${addresses[@]}"; do
+        private_address "$addr" || continue
         [[ $addr != *:* ]] || addr="[$addr]"
         (
             # Some builds of curl also trust the system certificate directory unless overridden.
@@ -69,24 +93,30 @@ page_answers() {
     return "$no"
 }
 ssh_home() {
-    # The ordinary Tang check may use a phone on Fedora. Check this cable separately.
-    local urls=${home[urls]:-}
-    local -A home=([urls]="$urls")
+    local card ip n
+    local -a probes=() ips=()
     if [ "$(up)" -ge "$next_probe" ]; then
-        nearby=1
-        if at_home --interface "$1" || page_answers "$1"; then nearby=0; fi
-        next_probe=$(($(up) + (nearby && $(up) - first < 60 ? 5 : 30)))
+        home_ip=
+        while read -r card ip _; do
+            page_answers "$card" & probes+=($!) ips+=("$ip")
+        done <<< "$link"
+        for n in "${!probes[@]}"; do
+            if wait "${probes[n]}" && [ -z "$home_ip" ]; then home_ip=${ips[n]}; fi
+        done
+        next_probe=$(($(up) + 30))
+        if [ -z "$home_ip" ] && [ $(($(up) - first)) -lt 60 ]; then next_probe=$(($(up) + 5)); fi
     fi
-    return "$nearby"
+    [ -n "$home_ip" ]
 }
 ssh_asking() {
-    local disk root
+    local src d root
     read -r root < "$B/root" || return 1
-    for disk in $1; do
-        case $disk in UUID=*) disk=/dev/disk/by-uuid/${disk#UUID=} ;; esac
-        [ "$disk" = "$root" ] || [ "$disk" -ef "$root" ] || continue
+    while IFS= read -r src; do
+    @DISK_SOURCE@        *) continue;;
+        esac
+        [ "$d" = "$root" ] || [ "$d" -ef "$root" ] || continue
         return 0
-    done
+    done <<< "$1"
     return 1
 }
 ssh_check() {
@@ -96,22 +126,28 @@ ssh_check() {
     fi
 }
 ssh_turn() {
-    local here card ip
+    local here ip
     [ -n "$ssh_enabled" ] || return 0
     ssh_asking "$disks" || { ssh_stop; return; }
     here=$(wired)
     if [ "$here" != "$link" ]; then ssh_stop || return; link=$here next_probe=0; fi
     [ -n "$link" ] || return 0
-    read -r card ip _ <<< "$link"
-    if ! ssh_home "$card" || [ "$link" != "$(wired)" ] || ! ssh_asking "$(asked)"; then ssh_stop; return; fi
+    if ! ssh_home || [ "$link" != "$(wired)" ] || ! ssh_asking "$(asked)"; then ssh_stop; return; fi
     pause=1
-    [ -z "$serving" ] || return 0
+    ip=$home_ip
+    if [ "$serving" = "$ip" ]; then
+        if [ "$how" = nm ]; then systemctl is-active --quiet "kiwi-pc-ssh@$ip.service" && return 0
+        else kill -0 "$listener" 2>/dev/null && return 0; fi
+    fi
+    ssh_stop || return
     if [ "$how" = nm ]; then
         systemctl start "kiwi-pc-ssh@$ip.service" || return
     else
+        [[ $ip != *:* ]] || ip="[$ip]"
         /usr/sbin/dropbear -F -P /run/kiwi-pc-ssh.pid @OPTIONS@ </dev/null >/dev/null 2>&1 &
+        listener=$!
     fi
-    serving=$ip
+    serving=$home_ip
 }
 ssh_ready() {
     local mark
@@ -132,7 +168,8 @@ if ssh_ready; then
     trap ssh_stop EXIT
     trap 'exit 0' TERM INT HUP
 fi
-'''.replace("@OPTIONS@", dropbear_options(2222, '/etc/kiwi-boot/host_key').replace('-p 2222', '-p "$ip:2222"'))
+'''.replace("@CONTROL@", CONTROL).replace("@DISK_SOURCE@", DISK_SOURCE.replace("\n", "\n    ")).replace(
+    "@OPTIONS@", dropbear_options(2222, '/etc/kiwi-boot/host_key').replace('-p 2222', '-p "$ip:2222"'))
 
 _LOOP = r'''#!/bin/bash
 # Kiwi Agent: in the boot system. While this disk's password is asked for: the network for its Tang servers, and the one away from home is asked too
@@ -184,7 +221,7 @@ at_home() {     # does a Tang server for home answer from here? Asked again afte
     [ -n "${home[urls]:-}" ] || return 1        # (its slots could not be read yet: no answer to keep)
     [ "$(up)" -lt "${home[next]:-0}" ] && return "${home[no]}"
     home[no]=1
-    for u in ${home[urls]}; do curl @INTERFACE@-sg -o /dev/null --connect-timeout 2 --max-time 3 "$u/adv" 2>/dev/null & pids+=($!); done
+    for u in ${home[urls]}; do curl -sg -o /dev/null --connect-timeout 2 --max-time 3 "$u/adv" 2>/dev/null & pids+=($!); done
     for p in "${pids[@]}"; do wait "$p" && home[no]=0; done
     home[next]=$(($(up) + (home[no] && $(up) - first < 60 ? 5 : 30))); return "${home[no]}"
 }
@@ -261,7 +298,6 @@ def _loop(ssh):
             .replace("@CLEVIS@", "clevis_present=; if command -v clevis >/dev/null; then clevis_present=yes; fi" if ssh else ". clevis-luks-common-functions")
             .replace("@KNOWN@", '    [ -n "$clevis_present" ] || return 0\n' if ssh else "")
             .replace("@WAIT@", '[ $((now - first)) -ge 20 ]' if not ssh else '{ [ -z "$clevis_present" ] || [ $((now - first)) -ge 20 ]; }')
-            .replace("@INTERFACE@", '"$@" ' if ssh else "")
             .replace("@EMPTY@", "{ ssh_stop; continue; }" if ssh else "continue")
             .replace("@CHECK@", "    ssh_check\n" if ssh else "")
             .replace("@NETWORK@", 'network; available=$?; ssh_turn; [ "$available" = 0 ] || continue' if ssh else "network || continue"))
@@ -430,15 +466,14 @@ def _network(files):
 SH = r'''
 AWAY_BOOT=@SUM@
 away_file() {   # MODE PATH: from stdin
-    if [ -f "$2" ] && [ ! -L "$2" ] && [ "$(stat -c %a "$2")" = "$1" ] && [ -e "$st/ssh.active" ]; then
-        local text
-        text=$(cat) || return 1
-        cmp -s "$2" - <<< "$text" && return 0
-        cat <<< "$text" > "$2.kiwi-new" || return 1
+    local new=$2.kiwi-new
+    mkdir -p "${2%/*}" && rm -f "$new" || return 1
+    (umask 077; set -C; : > "$new") && chmod "$1" "$new" && cat > "$new" || return 1
+    if [ -f "$2" ] && [ ! -L "$2" ] && [ "$(stat -c %a "$2")" = "$1" ] && cmp -s "$2" "$new"; then
+        rm -f "$new"
     else
-        mkdir -p "${2%/*}" && cat > "$2.kiwi-new" || return 1
+        sync "$new" && mv -fT "$new" "$2" && sync -f "$2"
     fi
-    chmod "$1" "$2.kiwi-new" && mv -f "$2.kiwi-new" "$2"
 }
 away_bound() {
     [ -s "$st/unlock.slot" ] || [ -s "$st/away.slot" ] || [ -s "$st/away.rollback" ]
@@ -463,9 +498,17 @@ away_files_gone() {
 away_boot() {   # on|off: the part of the boot system that brings the network for its Tang servers and asks away from home (awayboot.py), from the next start on
     local make dev
     if [ "$1" = off ] && [ ! -e "$st/boot.sum" ] && [ ! -e "$st/boot.failed" ]; then rm -f "$st/boot.none"; return 0; fi
+    if [ -n "${pc_reporting:-}" ] && { [ -e "$st/ssh.active" ] || grep -qsx on "$st/ssh.want" "$st/ssh.pending"; }; then
+        pc_note network "$1"
+        return
+    fi
     [ "$1" = off ] || : > "$st/boot.tried"
     if [ -e "$st/ssh.active" ]; then
-        pc_away || { say "The computer kept each boot image it could not rebuild."; return 1; }
+        pc_away || {
+            [ "$?" != 75 ] || return 75
+            [ "${2:-}" = worker ] || say "The computer kept each boot image it could not rebuild."
+            return 1
+        }
         if [ "$1" = on ]; then echo "$AWAY_BOOT" > "$st/boot.sum.new" && put "$st/boot.sum" || return 1
         else rm -f "$st/boot.sum"; fi
         rm -f "$st/boot.tried" "$st/boot.failed" "$st/boot.none"; return
@@ -480,16 +523,18 @@ away_boot() {   # on|off: the part of the boot system that brings the network fo
         [ -z "$dev" ] || away_gone "$dev" || say "The disk still has its binding for away from home."
         return 0
     fi
+    local -a limit=()
+    if [ "${2:-}" = worker ]; then limit=(timeout -k 30 900); fi
     if [ "$1" = off ]; then
-        away_files_gone && $make >/dev/null 2>"$err" || { say "The boot update failed ($(tail -n 1 "$err" | cut -c1-90))."; return 1; }
+        away_files_gone && "${limit[@]}" $make >/dev/null 2>"$err" || { say "The boot update failed ($(tail -n 1 "$err" | cut -c1-90))."; return 1; }
         rm -f "$st/boot.sum" "$st/boot.tried" "$st/boot.failed" "$st/boot.none"; return
     fi
-    if { if [ "${make%% *}" = dracut ]; then away_fedora; else away_debian; fi; } && $make >/dev/null 2>"$err"; then
+    if { if [ "${make%% *}" = dracut ]; then away_fedora; else away_debian; fi; } && "${limit[@]}" $make >/dev/null 2>"$err"; then
         echo "$AWAY_BOOT" > "$st/boot.sum"; rm -f "$st/boot.tried" "$st/boot.failed" "$st/boot.none"; say "its boot system brings the network for its Tang servers from its next start"
     else        # (never a boot system with half of it)
         say "its boot system could not be made with the network for its Tang servers: $(tail -n 1 "$err" | cut -c1-120)"
         : > "$st/boot.failed"
-        away_files_gone && $make >/dev/null 2>&1
+        away_files_gone && "${limit[@]}" $make >/dev/null 2>&1
         rm -f "$st/boot.sum"
         dev=$(luks)
         [ -z "$dev" ] || away_gone "$dev" || say "The disk still has its binding for away from home."

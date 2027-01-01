@@ -12174,17 +12174,20 @@ def cmd_client(args):
                 except EOFError:
                     raise KiwiError("Nothing changed because the agent received no answer.") from None
                 logins = "remove" if answer in ("yes", "y") else "keep"
-            if how == "keep" and words:
-                util.say(words)
-            if how == "legacy":
+            if how == "keep":
                 if logins == "remove":
+                    raise KiwiError(words or "Network logins and admin rights must stay on this computer.")
+                if words:
+                    util.say(words)
+            if how in ("legacy", "none"):
+                if how == "legacy" and logins == "remove":
                     raise KiwiError("This agent is too old to remove network logins. Nothing was removed.")
                 said = there("")
-                if said == "leaves":
+                if how == "legacy" and said == "leaves":
                     util.say("Network logins and admin rights stay on this computer.")
             elif how in ("ask", "keep", "done"):
                 said = there(logins if how == "ask" else how)
-            if how not in ("legacy", "ask", "keep", "done") or said != "leaves":
+            if how not in ("legacy", "none", "ask", "keep", "done") or said != "leaves":
                 why = ("%s has no /etc/kiwi-client/conf: it is not known to be %s" % (args.ssh, name) if not said else
                        "kiwi-client-agent on %s is missing or too old to leave the network" % args.ssh if said == "old" else
                        "%s is a desktop %s that knows neither this network's control page nor its CA (it reports to %s)" % (

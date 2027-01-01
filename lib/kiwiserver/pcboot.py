@@ -662,10 +662,14 @@ pc_console() {
             grep -qE '/systemd-(tty-ask-password-agent|ask-password-console(\.service)?)$' <<< "$listing"
     fi
 }
+pc_found() {
+    # Not our conf.d file: mkinitramfs copies it into every image while it is there, also into the one without SSH.
+    grep -qE '^etc/kiwi-boot/|^(scripts|etc/systemd)/.*kiwi-pc-ssh' <<< "$listing"
+}
 pc_inspect() {  # path: none, network alone, old, or the actual mark
     local listing mark
     listing=$(pc_list "$1") && [ -n "$listing" ] || return 1
-    if ! grep -qE '^etc/kiwi-boot/|kiwi-pc-ssh' <<< "$listing"; then
+    if ! pc_found; then
         if grep -qxF etc/kiwi-away/loop <<< "$listing"; then echo network; else echo none; fi
         return
     fi
@@ -680,7 +684,7 @@ pc_verified() {
     if [ -z "${pc_removing:-}" ] || away_bound; then grep -qxF etc/kiwi-away/loop <<< "$listing" || return 1
     elif grep -qxF etc/kiwi-away/loop <<< "$listing"; then return 1; fi
     if [ "$now" = 0 ]; then
-        ! grep -qE '^etc/kiwi-boot/|kiwi-pc-ssh' <<< "$listing" || return 1
+        ! pc_found || return 1
         echo etc/kiwi-boot/0
     else
         pc_current && grep -qxF etc/kiwi-boot/host_key <<< "$listing" && printf '%s\n' "$listing"

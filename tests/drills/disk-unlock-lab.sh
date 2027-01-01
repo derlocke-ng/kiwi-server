@@ -2151,7 +2151,7 @@ print(h.get('auto_data_disk'), h.get('mounts'), ','.join(h['node']['modules']))"
     host "$V detach-disk $P-n sda --config >/dev/null; rm -f $D/n.iso; kill \$(cat $D/n.con.pid) 2>/dev/null; rm -f $D/n.serial $D/n.keys; : > $D/n.console; $V start $P-n >/dev/null
         setsid nohup python3 $D/con.py $D/n.serial $D/n.console $D/n.keys >/dev/null 2>&1 < /dev/null & echo \$! > $D/n.con.pid"
     for s in $(seq 80); do console n 900 | grep -q "Please unlock disk" && break; sleep 3; done
-    sleep 4; on $CTL "podman exec kn-control cat /fleet/secrets/luks/$P-n.once; echo" | host "cat > $D/n.keys"
+    sleep 4; on $CTL "podman exec kn-control cat /fleet/secrets/luks/$P-n.once; echo" | host "cat > $D/n.keys.new && mv $D/n.keys.new $D/n.keys"
     answers $M 400; check $? "its first start, its one-time LUKS password typed"
     t0=$(date +%s); s=; while [ $(($(date +%s) - t0)) -lt 1500 ]; do s=$(kpy "
 import yaml

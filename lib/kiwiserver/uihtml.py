@@ -1028,6 +1028,8 @@ function compare(state){
   }
   make(list,"div",W.where,{className:"adw-small"});
 }
+/* a confirmed key is that of the machine typed then: another address or login asks anew */
+f.addEventListener("input",e=>{if(e.target.name=="address"||e.target.name=="login")f.querySelector("[name=fingerprint]")?.remove()});
 f.addEventListener("submit",async function(e){
   if(!window.adwAsk)return;
   e.preventDefault();

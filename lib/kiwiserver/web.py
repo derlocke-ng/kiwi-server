@@ -8347,12 +8347,12 @@ def make_app(control: Control):
         hosts = list(dict.fromkeys(str(h) for h in form.getlist("host")))
         if action not in MANY or not hosts:
             return went(request, "/machines", error="Nothing was selected.")
-        need_job(request, action)
+        # (Unlock it too is on unless the question's switch was turned off)
+        at = "no-unlock" if action in ("wake", "reboot") and form.get("no-unlock") else ""
+        need_job(request, action, at)
         if len(hosts) > HOSTS_MOST:
             return went(request, "/machines", error="more than %d machines in one job" % HOSTS_MOST)
         try:
-            # (Unlock it too is on unless the question's switch was turned off)
-            at = "no-unlock" if action in ("wake", "reboot") and form.get("no-unlock") else ""
             jid = await run_in_threadpool(control.start, action, hosts, user=u, at=at, **({"after": after} if after else {}))
         except KiwiError as e:
             return went(request, "/machines", error=e)

@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 
 from kiwi_test import own_network  # noqa: E402
-from kiwiserver import cli, fleetstate, machtable, partstandby, ui, util, watchdog  # noqa: E402
+from kiwiserver import bootrelay, cli, fleetstate, machtable, partstandby, ui, util, watchdog  # noqa: E402
 
 NET = """defaults: {domain: example, admin: {ssh_keys: []}}
 hosts:
@@ -70,6 +70,21 @@ class Starting(unittest.TestCase):
         self.place["plum"] = ("192.0.2.6", 22, None)
         self.assertEqual(self.rows()["plum"]["locked"], True)
 
+    def test_a_boot_key_or_an_address_nobody_knows_is_said_at_once(self):
+        """These minutes hid that another machine answers there, or that its disk dials from elsewhere (Gemini's review, 2 Jan 2027)."""
+        cli.mark_coming(self.fleet, "plum", "restarted")
+        with mock.patch.object(cli.unlock, "boot_key_unknown", lambda h: "192.0.2.6" if h.name == "plum" else None):
+            row = self.rows()["plum"]
+        self.assertNotIn(row["state"], ("starting", "restarting"))
+        self.assertIn("with a boot key not on record", json.dumps(row["problems"]))
+        asks = [{"machine": "plum", "site": "", "copied": False, "address": "198.51.100.7"}]
+        with mock.patch.object(bootrelay, "participants", return_value=["plum"]), mock.patch.object(bootrelay, "carriers", return_value=[]), \
+                mock.patch.object(bootrelay, "ask_dials", return_value={"asks": asks, "allowed": [], "silent": []}):
+            row = self.rows()["plum"]
+        self.assertNotIn(row["state"], ("starting", "restarting"))
+        self.assertIn("waiting for unlock at a new address", json.dumps(row["problems"]))
+        self.assertEqual(self.rows()["plum"]["state"], "restarting")
+
     def test_it_ends(self):
         """One that does not come back is what it was before: nothing stays starting for ever."""
         now = time.time()
@@ -106,6 +121,9 @@ class Starting(unittest.TestCase):
     def test_a_state_that_cannot_be_written_fails_no_unlock(self):
         with mock.patch.object(cli, "change_state", side_effect=OSError("no space left on device")):
             cli.mark_coming(self.fleet, "desk", "unlocked")
+        cli.mark_coming(self.fleet, "desk", "unlocked")
+        with mock.patch.object(cli, "change_state", side_effect=OSError("no space left on device")):        # (nor a look)
+            cli.came_back(self.fleet, cli.fleet_state(self.fleet), [{"host": "desk", "ok": True, "facts": {}}])
 
     def test_its_words(self):
         self.assertEqual((machtable.WORDS["starting"], ui.WORDS["starting"]), ("starting", "Starting"))

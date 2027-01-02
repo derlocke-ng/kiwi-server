@@ -3424,7 +3424,8 @@ def came_back(fleet, state, rows):
         return not got or got["why"] != "restarted" or not isinstance(up, (int, float)) or up < time.time() - got["at"]
     there = [o["host"] for o in rows if o.get("ok") and o["host"] in (state.get("coming") or {}) and back(o)]
     if there:
-        change_state(fleet, lambda st: [(st.get("coming") or {}).pop(n, None) for n in there])
+        with contextlib.suppress(KiwiError, OSError):       # (its time runs out by itself)
+            change_state(fleet, lambda st: [(st.get("coming") or {}).pop(n, None) for n in there])
 
 
 def record_backed_up(fleet, *rows):
@@ -11026,6 +11027,8 @@ def cmd_status(args):
             here = place is not None or ((asleepmod.now_asleep(h) or h.cfg.get("on_demand"))
                                          and h.name in relaymod.participants(fleet) and any(dials_from(h)))
             on_its_way = coming(remembered, h.name) if place is None else None
+            if on_its_way and (unlock.boot_key_unknown(h) or h.name in relaymod.participants(fleet) and dials_from(h)[0]):
+                on_its_way = None       # (another boot key or an address nobody knows: a person looks at it, also in these minutes)
             if on_its_way:                                 # unlocked or restarted from here a moment ago
                 word = "%s %s" % (on_its_way["why"], util.at(on_its_way["at"]))
                 state = "starting" if on_its_way["why"] == "unlocked" else "restarting"
@@ -16572,6 +16575,8 @@ def cmd_wake(args):
     unlocks = not getattr(args, "no_unlock", False)
     fleet, roles, ms = load(args, need_roles=unlocks)
     hosts = fleet.select(list(dict.fromkeys(args.host)))
+    if not (args.mac or args.address or args.via) and wake_at_control(fleet, hosts, "" if unlocks else "no-unlock"):
+        return
     if not unlocks:
         _cancel_restarts(fleet, args.host)
 
@@ -16596,6 +16601,26 @@ def cmd_wake(args):
         return
     said(hosts[0], wakemod.power_on(fleet, hosts[0], mac=args.mac, address=args.address, via=args.via,
                                     before=(lambda: before(hosts[0])) if unlocks else None))
+
+
+def wake_at_control(fleet, hosts, at=""):
+    """A person's Power on is the control node's job wherever one answers, as Reboot is (reboot_at_control): only it sends the LUKS password
+    of a machine that starts, and only it ends a request to unlock that it still keeps. True: done there. False: done here."""
+    from . import controlsync
+    if not to_control_node(fleet.dir) or agentmod.control_host(fleet) in hosts:
+        return False
+    names = [h.name for h in hosts]
+    try:
+        controlsync.api_for(fleet.dir, timeout=20)
+    except KiwiError as e:
+        util.warn("%s: powered on from here: %s%s" % (", ".join(names), str(e).splitlines()[-1].rstrip("."),
+                                                      ". Use Unlock disk afterwards" if not at and any(map(_sends_password, hosts)) else ""))
+        return False
+    if not controlsync.run_api(fleet.dir, os.path.basename(fleet.path), "wake", names, None, at=at, bare=True):
+        sys.exit(1)
+    for n in names:             # (Power off from this computer marked it here)
+        mark_off(fleet, n, False)
+    return True
 
 
 def netboot_hours(text):
@@ -16756,8 +16781,9 @@ def _sends_password(host):
 def _unlocks_too(host):
     """Does "Unlock it too" change anything for this machine? Without it its disk waits for a person after a Reboot or Power on: for its LUKS
     password, which the control node sends, or for Unlock disk (At boot is On demand or Planned restarts, or paused). One that opens by itself
-    needs no switch in the question."""
-    return _sends_password(host) or unlock._way(host) == "by itself" and unlock.waits_for_a_person(host)
+    needs no switch in the question, nor does one whose password the control node sends at every start: turned off, it would be sent all the same."""
+    return (_sends_password(host) and not unlock.opened_unasked(host)
+            or unlock._way(host) == "by itself" and unlock.waits_for_a_person(host))
 
 
 def _unlocking(args, host):
@@ -16861,7 +16887,7 @@ def cmd_power(args):
     host = hosts[0]
     if host.role in roles:
         rolesmod.resolve_settings(roles[host.role], host, ms)       # its modules: the control page, say
-    too = args.porcelain and args.action == "restart" and not self_on and not getattr(args, "no_unlock", False) and _unlocks_too(host)
+    too = args.porcelain and args.action == "restart" and not args.ssh and not self_on and not getattr(args, "no_unlock", False) and _unlocks_too(host)
     words = powermod.what(host, roles, args.action, self_on, unlocking=_unlocking(args, host), sends=_sent_later(args, fleet, host), switch=too,
                            skip=getattr(args, "no_unlock", False) and unlock._way(host) == "by itself" and unlock.waits_for_a_person(host))
     if args.porcelain:

@@ -4980,8 +4980,8 @@ class Control:
         now, back = self.clock(), False
         for w in (self.people_access() or {}).get("waiting") or [] if b"container=" in body else []:
             ago = people.started(facts.directives(body).decode(errors="replace"), w["app"]) if w["machine"] == name else None
-            # (5: a report is a moment on its way)
-            if ago and now - ago[1] > self._people_looked and now - ago[0] > self._app_starts.get((name, w["app"]), 0) + 5:
+            # (5: a report is a moment on its way. A look since its start does not count: it may have met the app before it was ready)
+            if ago and now - ago[0] > self._app_starts.get((name, w["app"]), 0) + 5:
                 self._app_starts[name, w["app"]], back = now - ago[1], True
         if back:
             self._people_looked = now

@@ -87,7 +87,8 @@ class Soon(tk.Base):
                 ("another app is back", [up % ("git-runner", "9 seconds (healthy)"), up % ("paperless", "9 seconds (healthy)")], ["git"])):
             with self.subTest(why):
                 self.assertEqual(self.reports(*said, waiting=waiting), [0] * len(said))
-        self.assertEqual(self.reports(up % ("git", "9 seconds (healthy)"), waiting=["git"], looked=-60), [0])      # (the last look is younger than its start)
+        # a look since its start may have met it before it was ready: it gets one of its own, and no second one
+        self.assertEqual(self.reports(up % ("git", "9 seconds (healthy)"), up % ("git", "About a minute (healthy)"), waiting=["git"], looked=-60), [1, 1])
 
 
 if __name__ == "__main__":

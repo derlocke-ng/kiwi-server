@@ -112,6 +112,10 @@ case "$*" in
     def home(self):
         return self.read("run/kiwi-client-watch/home").split()[1:2] == ["mango"]
 
+    def home_and_said(self):
+        """At home, and the agent's own file says so too: it is written a moment after the note, longer on a busy machine."""
+        return self.home() and "home mango\n" in self.read("run/kiwi-client/connect")
+
     def name(self, text, sign=None):
         self.w("named", text)
         self.w("named.sign", sign or desktop_keys.answer("near", "desk", text.encode()))
@@ -246,7 +250,7 @@ class TestClosed(lab.Harness):
 class TestHome(AtHome):
     def test_the_node_is_the_other_end_and_the_masters_get_their_tickets(self):
         self.arrive()
-        self.watching(4, until=self.home)
+        self.watching(4, until=self.home_and_said)
         self.assertTrue(self.home(), self.read("logged") + self.read("wg"))
         # the node has every master's range, not the Internet with split tunnel; the masters keep their server's address alone, made anew
         self.assertEqual(self.peers(), {MANGO: G + "/32,10.10.0.0/16,10.11.0.0/16", GATE: ""})

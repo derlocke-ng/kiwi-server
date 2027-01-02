@@ -1108,13 +1108,14 @@ class TestAnAddressNotKnown(Tunnel):
         self.addCleanup(os.close, log)
         fill = os.open(os.path.join(d, "log"), os.O_WRONLY | os.O_NONBLOCK)
         self.addCleanup(os.close, fill)
-        said, over = [], threading.Event()
+        said, over, turn = [], threading.Event(), threading.Lock()
 
         def reads():
             while not over.is_set():
-                if not os.path.exists(os.path.join(d, "full")):
-                    with contextlib.suppress(BlockingIOError):
-                        said.append(os.read(log, 65536).decode(errors="replace").replace("x", ""))
+                with turn:          # (looked and read in one piece: a read that came late emptied the log that had just been filled)
+                    if not os.path.exists(os.path.join(d, "full")):
+                        with contextlib.suppress(BlockingIOError):
+                            said.append(os.read(log, 65536).decode(errors="replace").replace("x", ""))
                 time.sleep(0.005)
 
         def lines(*which):
@@ -1155,8 +1156,8 @@ class TestAnAddressNotKnown(Tunnel):
                 if n == 0:                                                     # does it give this account a port at all?
                     pass
                 else:
-                    write(os.path.join(d, "full"), "")
-                    time.sleep(0.05)
+                    with turn:
+                        write(os.path.join(d, "full"), "")
                     with contextlib.suppress(BlockingIOError):
                         while True:
                             os.write(fill, b"x")

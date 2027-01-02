@@ -8,7 +8,8 @@ a real Kanidm: Fedora's cloud image, whose serial console is the login screen he
     leave-logins-vm.py debian                 the same computer with Debian 13, which has no network logins: leave asks nothing
   joined   the person logs in at the console with the network login, and has sudo
   remove   leave at the console, Yes: the login files are as before the join, the local administrator has sudo, the person cannot log in,
-           nothing of Kiwi's runs; the same after a restart
+           nothing of Kiwi's runs; the same after a restart. Then it joins again, and leaves with No
+  fails    a file that cannot be deleted in the middle of the removal: everything is back, and leave works once that is repaired
   keep     leave, No: the person logs in as before, without a network too; leave once more, Yes
   cut      the power cut at seven points of the removal: the local administrator logs in, and leave ends its work
   noadmin  no local administrator with a password: nothing is removed, and it says so
@@ -345,6 +346,15 @@ def mira_out(when):
     check(got is False, "%s: the person cannot log in" % when, (got, con.text()[-900:]))
     rc, out = pc("getent passwd mira; id mira; ls -d /home/mira")
     check("mira:" not in out and "no such user" in out and "/home/mira" in out, "%s: no such account, and the home folder is still there" % when, out)
+    rc, out = pc("sudo -n -l -U mira")
+    check(rc != 0 and "unknown user" in out, "%s: and no sudo for it" % when, out)
+
+
+def enrolled(when, want):
+    rows = {x["name"]: x for x in page("api", "GET", "/api/desktops")["body"]["clients"]}
+    have = pc("[ -s /etc/kiwi-client/conf ] && systemctl is-active kiwi-client-agent.timer")[1] == "active"
+    say("      the page has: %s" % {k: v for k, v in rows.get(DESK, {}).items() if k in ("name", "state", "left")})
+    check(have == want, "%s: the computer is %s" % (when, "enrolled" if want else "no longer enrolled"), rows.get(DESK))
 
 
 def gone(when):
@@ -353,10 +363,10 @@ def gone(when):
     odd = {k: [[x for x in side if not re.search(r"^\S*\s*(/etc/shadow|/etc/passwd|/etc/group)\b", x)] for side in v] for k, v in d.items()}
     kept = lambda x: re.search(r"/etc/authselect/|/etc/pam\.d/|/etc/nsswitch|/etc/sudoers|/etc/kanidm|kiwi|kanidm", x)     # noqa: E731
     bad = [x for v in odd.values() for side in v for x in side if kept(x)]
-    check(not bad, "%s: every login file is as before the join, and no file of Kiwi's is left" % when, bad)
+    check(not bad, "%s: every login file is as before the join, and no file of Kiwi's is left" % when, "\n         ".join([str(len(bad))] + bad[:25]))
     rest = [x for v in odd.values() for side in v for x in side if x not in bad]
     say("      changed besides: %s" % (rest or "nothing"))
-    out = pc("ps -eo args | grep -iE '[k]iwi|[k]anidm'; systemctl list-units --all --no-legend '*kiwi*' '*kanidm*'; systemctl list-unit-files --no-legend '*kiwi*'; systemctl is-enabled kanidm-unixd kanidm-unixd-tasks; ls -d %s %s /etc/kiwi-client 2>/dev/null; semodule -l 2>/dev/null | grep kiwi; true" % (KEPT, AGENT))[1]
+    out = pc("ps -eo args | grep -iE '[k]iwi|[k]anidm' | grep -v '^bash -c'; systemctl list-units --all --no-legend '*kiwi*' '*kanidm*'; systemctl list-unit-files --no-legend '*kiwi*'; systemctl is-enabled kanidm-unixd kanidm-unixd-tasks; ls -d %s %s /etc/kiwi-client 2>/dev/null; semodule -l 2>/dev/null | grep kiwi; true" % (KEPT, AGENT))[1]
     check(not re.search(r"(?m)\brunning\b|\bactive\b|^enabled|^/|kiwi", out), "%s: nothing of Kiwi's runs, starts or stays" % when, out)
 
 
@@ -393,8 +403,8 @@ def joined_():
 
 @step
 def remove():
-    """leave, Yes."""
-    fresh()
+    """leave, Yes; then a new enrolment, and leave, No."""
+    fresh(network=True)
     con.login("local")
     rc, out = leave("yes")
     check("Remove network logins" in out and "home folder for mira will stay" in out, "leave asks first, and names the person's home folder", out)
@@ -404,8 +414,47 @@ def remove():
         local_in(when)
         mira_out(when)
         gone(when)
+        enrolled(when, False)
         if when == "after Yes":
             restart()
+    joined()
+    check(wait(lambda: agent() or pc("[ -s %s/active ] && authselect current --raw" % KEPT)[1] == "custom/kanidm", 200, 5), "enrolled again: its network logins are set up once more")
+    enrolled("enrolled again", True)
+    pc("systemctl restart serial-getty@ttyS0")      # (the login program that refused the person above still has the PAM settings from before)
+    mira_in("enrolled again")
+    con.login("local")
+    rc, out = leave("no")
+    check(rc == 0 and "stay on this computer" in out and "unenrolled" in out, "No: it leaves, and the logins stay", out)
+    con.type("exit\n")
+    restart()
+    enrolled("after No and a restart", False)
+    mira_in("after No and a restart")
+    local_in("after No and a restart")
+
+
+@step
+def fails():
+    """The removal fails on its way: a file that cannot be deleted."""
+    fresh()
+    must(pc("chattr +i /etc/kanidm/ca.pem"), "a file that stays")
+    con.login("local")
+    rc, out = leave("yes")
+    check(rc != 0 and "The agent restored network logins and admin rights." in out, "a removal that fails says that everything is back", out)
+    con.type("exit\n")
+    enrolled("after the failure", True)
+    mira_in("after the failure")
+    local_in("after the failure")
+    restart()
+    mira_in("after the failure and a restart")
+    local_in("after the failure and a restart")
+    must(pc("chattr -i /etc/kanidm/ca.pem"), "the file as before")
+    con.login("local")
+    rc, out = leave("yes")
+    check(rc == 0 and "removed network logins and admin rights" in out, "leave once more: it removes them", out)
+    con.type("exit\n")
+    local_in("then")
+    mira_out("then")
+    gone("then")
 
 
 @step

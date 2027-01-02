@@ -473,6 +473,16 @@ def plain():
     opens("it runs again")
 
 
+def is_on():
+    """Boot SSH on and proven by a start; the facts of its report. (The steps before may have left it off.)"""
+    if facts().get("boot_ssh") != "on":
+        switch_on()
+        power_off()
+        if power_on("with Boot SSH") and check(waits()[0], "it answers on port 2222"):
+            sent("the sent LUKS password opens it")
+    return becomes("on")
+
+
 def switch_on():
     must(home("set", '{"boot_ssh": true}'), "the switch")
     f = becomes("installed" if facts().get("boot_ssh") != "on" else "on", 900)
@@ -528,7 +538,7 @@ def on_():
 @step
 def cable():
     """The cable out right after the LUKS password was sent."""
-    becomes("on")
+    is_on()
     power_off()
     if not power_on("with Boot SSH"):
         return
@@ -552,7 +562,7 @@ def cable():
 @step
 def refused():
     """What it does not take, and what it never gets."""
-    f = becomes("on")
+    f = is_on()
     at = f["from"]
     key = must(home("identity"), "the network's unlock key")
     power_off()
@@ -789,13 +799,7 @@ def off():
 @step
 def leave():
     """It leaves the network with Boot SSH on."""
-    if facts().get("boot_ssh") not in ("on", "installed"):
-        switch_on()
-        power_off()
-        power_on("with Boot SSH")
-        check(waits()[0], "it answers on port 2222")
-        sent("the sent LUKS password opens it")
-        becomes("on")
+    is_on()
     rc, out = pc("/usr/local/sbin/kiwi-client-agent leave", timeout=1500)
     check(rc == 0, "Kiwi Agent leaves", out)
     is_out(False)

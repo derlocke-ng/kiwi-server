@@ -196,7 +196,7 @@ def vm(name, address, memory, cpus, size, user, hostname, image="kiwi-lab/debian
     room()
     must(on("mkdir -p %s/seed-%s; umask 077; cat > %s/seed-%s/user-data" % (D, name, D, name), user), "its seed")
     must(on(r"""set -e; cd %(D)s/seed-%(h)s; printf 'instance-id: %(h)s-%(t)d\nlocal-hostname: %(n)s\n' > meta-data
-printf 'version: 2\nethernets:\n  lan:\n    match: {name: "e*"}\n    addresses: [%(a)s/24]\n    routes: [{to: default, via: %(net)s.1}]\n    nameservers: {addresses: [%(net)s.1]}\n' > network-config
+printf 'version: 2\nethernets:\n  lan:\n    match: {macaddress: "52:54:00:62:00:%(x)s"}\n    addresses: [%(a)s/24]\n    routes: [{to: default, via: %(net)s.1}]\n    nameservers: {addresses: [%(net)s.1]}\n' > network-config
 rm -f ../%(h)s.iso; xorriso -as mkisofs -quiet -o ../%(h)s.iso -V cidata -J -r user-data meta-data network-config; cd ..
 %(V)s destroy %(h)s >/dev/null 2>&1 || true; %(V)s undefine %(h)s --nvram >/dev/null 2>&1 || true; rm -f %(h)s.qcow2
 cp %(v)s/%(i)s %(h)s.qcow2; qemu-img resize -q %(h)s.qcow2 %(s)s

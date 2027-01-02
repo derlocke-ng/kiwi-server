@@ -152,8 +152,8 @@ def up():
     """The control page by its name with the network's own certificate, and Kanidm behind the same web server, as the reverse proxy has them."""
     must(home("export DEBIAN_FRONTEND=noninteractive; command -v nft >/dev/null && command -v nginx >/dev/null || { apt-get update -qq; apt-get install -y -qq --no-install-recommends podman netavark aardvark-dns nftables nginx-light >/dev/null; }"), "its packages")
     names = ["control.feijoa.home", "control.home", "id.feijoa.home", "feijoa.home"]
-    for n in names[:3]:
-        on("%s net-update %s-net add dns-host \"<host ip='%s.2'><hostname>%s</hostname></host>\" --live --config" % (V, t.LAB, NET, n))
+    on("%s net-update %s-net delete dns-host \"<host ip='%s.2'/>\" --live --config >/dev/null 2>&1" % (V, t.LAB, NET))
+    must(on("%s net-update %s-net add dns-host \"<host ip='%s.2'>%s</host>\" --live --config" % (V, t.LAB, NET, "".join("<hostname>%s</hostname>" % n for n in names[:3]))), "its names")
     got = page("api", "POST", "/api/settings", json.dumps({"host": "feijoa", "values": {"node.modules": ["dns", "reverse-proxy", "tang", "control", "accounts"]}, "apply": False}))
     say("      feijoa's apps:", got)
     must(home(r"""set -e; umask 077; cd /root; ip addr show | grep -q %(n)s.3/ || ip addr add %(n)s.3/24 dev "$(ip -o -4 route show default | awk '{print $5; exit}')"
@@ -207,12 +207,19 @@ runcmd:
 """
 
 
+# what a managed desktop has and the cloud image lacks, as the phoenix image has it: Fedora has no Kanidm package (phoenix-desktop, build/20-packages.sh)
+FEDORA = r"""set -e; repo=/etc/yum.repos.d/network:idm.repo; v=$(rpm -E %fedora)
+for r in $v $((v - 1)); do curl -fsL --retry 3 -o $repo "https://download.opensuse.org/repositories/network:/idm/Fedora_$r/network:idm.repo" && break; rm -f $repo; done
+dnf install -y -q --setopt=install_weak_deps=False openssl polkit fapolicyd kanidm-unixd-clients >/dev/null 2>/root/dnf.log || { tail -n 5 /root/dnf.log; exit 1; }
+rm -f $repo; systemctl disable -q --now fapolicyd; systemctl enable -q --now polkit 2>/dev/null || true; command -v kanidm_unixd"""
+
+
 def machine(image, group):
     secret("local")
     hashed = must(home("openssl passwd -6 -stdin < /root/local.pw"), "its password's hash")
     t.vm(PC, AT, 3072, 2, "12G", SEED % (t.key(), group, hashed), "desk", image)
     con.open()
-    must(pc("command -v openssl >/dev/null && command -v curl >/dev/null || { command -v dnf >/dev/null && dnf -y -q install openssl curl || { apt-get update -qq; apt-get install -y -qq openssl curl sudo; }; } >/dev/null 2>&1; true"), "openssl")
+    must(pc(FEDORA if group == "wheel" else "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq openssl curl sudo >/dev/null"), "its packages")
     must(pc("cat > /root/before.sh", BEFORE), "before.sh")
     must(pc("bash /root/before.sh /root/before"), "how it is before the join")
 

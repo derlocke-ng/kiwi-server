@@ -20682,6 +20682,7 @@ class TestControl(StoreBase):
             self.assertEqual([a for a in made if a[0][-2:-1] != ["ring"]], [])
             self.assertEqual(c.rotation_tick(), [])
             self.assertTrue(c.publish_restored("admin"))
+            self.assertTrue(c.was_restored())           # (the card of Set up goes by it)
         self.assertIsNone(c.restored())
         self.assertIn("the restored network reaches the machines now", json.dumps(c.audit_tail(3)))
         # a network backup once a day by itself (the copy it came from is from 1700000000 at the latest: due now)
@@ -23807,7 +23808,8 @@ class TestWeb(WebBase):
             self.assertEqual(cli.device_seen(fleet, "annas-phone", run=run), {"sorbet": 1796000000, "crumble": None})
             # on it now: by the master's own clock, whatever this computer's says
             for said, now in ((b"1796000000 1796000180\n", {"sorbet"}), (b"1796000000 1796000181\n", set()), (b"1796000000\n", set()),
-                              (b"0 1796000000\n", set()), (b"", set())):
+                              (b"0 100\n", set()), (b"", set()), (b"1796000002 1796000000\n", {"sorbet"}),
+                              (b"1796000500 1796000000\n", set())):           # (from its future: the clock was set back)
                 on = set()
                 cli.device_seen(fleet, "annas-phone", run=lambda tgt, script, timeout=None, out=said: out, on=on)
                 self.assertEqual(on, {"sorbet", "crumble"} if now else set(), said)

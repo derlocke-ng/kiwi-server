@@ -18720,7 +18720,8 @@ def device_seen(fleet, name, run=None, on=None):
             out[m.name] = None
             continue
         out[m.name] = int(said[0]) if said and said[0].isdigit() else 0
-        if on is not None and out[m.name] and said[1:] and said[1].isdigit() and int(said[1]) - out[m.name] <= SEEN_ON:
+        # (the master's clock may be read a moment before the handshakes; a handshake from its future: the clock was set back since)
+        if on is not None and out[m.name] and said[1:] and said[1].isdigit() and -10 <= int(said[1]) - out[m.name] <= SEEN_ON:
             on.add(m.name)
     return out
 

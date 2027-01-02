@@ -332,7 +332,7 @@ class FirstUse(unittest.TestCase):
                     rows[2:] = [{"name": "old-%d" % i, "groups": ["devices"], "admin": True} for i in range(10)] + [
                         {"name": "z-phone", "groups": ["devices"], "admin": True}]
                     on[:] = ["sorbet"]
-                    self.assertIn(True, [c.page_reach()["ok"] for _ in range(2)], name)
+                    self.assertEqual([c.page_reach()["ok"] for _ in range(3)][1:], [True, True], name)
                     on[:] = []
                     self.assertTrue(c.page_reach()["ok"])          # it sleeps again: it has shown that it can
                     del rows[2:]                                    # (removed: it counts no more)

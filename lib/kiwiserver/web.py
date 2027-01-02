@@ -567,6 +567,7 @@ STEP = """{% macro step(m, tok) %}{% set actions = system(m.target).actions %}<d
 <span class="muted">{{ kind(m.role, m.standby_of) }}</span></div>
 {% if m.media and m.media_deletion %}<p>{{ m.media_deletion }}</p>{% endif %}
 {% if m.phase == "build" and m.media_wrong %}<p>{{ without_media(m) }}</p>{% endif %}
+{# asked once: each question is for the next eight devices #}{% set reach = page_reach() if m.phase == "install" and m.here and not m.moving and not (m.lost and unpublished()) else none %}
 {% if m.moving %}{% set mv = moving_words(m) %}<p{% if mv[2] %} class="bad"{% endif %}><strong>{{ mv[0] }}</strong></p><p>{{ mv[1] }}</p>
 {% if mv[2] %}<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="apply"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Try again</button></form>{% endif %}
@@ -599,8 +600,8 @@ and installs it there by itself. <strong>{{ m.ram_boot or "Everything on that se
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">{{ actions.BUILD }}</button></form>
 {% elif m.phase == "install" and m.here and m.lost and unpublished() %}<p><strong>This machine can take the place of {{ m.name }}.</strong></p><p>{{ look_first }}</p>
-{% elif m.phase == "install" and m.here and not page_reach().ok %}{% set to = m.control_url %}
-<p><strong>First put the phone or PC you hold on the VPN.</strong></p>{% for line in reach_words(page_reach(), to).split("\\n") %}<p>{{ line }}</p>{% endfor %}
+{% elif m.phase == "install" and m.here and not reach.ok %}{% set to = m.control_url %}
+<p><strong>First put the phone or PC you hold on the VPN.</strong></p>{% for line in reach_words(reach, to).split("\\n") %}<p>{{ line }}</p>{% endfor %}
 <div class="actions"><a class="btn primary" href="/devices">Devices</a>
 <form class="inline" method="post" action="/run" onsubmit="return confirm({{ (reach_ask % to) | tojson | forceescape }})">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
 <input type="hidden" name="host" value="{{ m.name }}"><button>Set up anyway</button></form></div>
@@ -9295,13 +9296,11 @@ def make_app(control: Control):
 
     def reach_words(reach, to):
         """Why the first machine's set-up waits (Control.page_reach), as its card says it."""
-        if reach["ok"]:         # (it came on between two questions)
-            return "The control page moves to %s when this machine is set up. A device of yours is on the VPN: load this page again." % to
         why = ("%s may open it, but is not on the VPN now: switch its VPN on, or off and on again. Is it lost? Add the device you hold "
                "under Devices, in the group %s." % (" or ".join(reach["waiting"]), control.own_group() or "devices")
                if reach["waiting"] and reach.get("restored") else
                "%s may open it, but has not connected yet: switch its VPN on." % " or ".join(reach["waiting"]) if reach["waiting"] else
-               "No device that may open it is on the VPN yet. Add this one under Devices, in the group devices.")
+               "No device that may open it is on the VPN yet. Add this one under Devices, in the group %s." % (control.own_group() or "devices"))
         return "The control page moves to %s when this machine is set up, and opens on the VPN only.\n%s" % (to, why)
 
     def moving_words(m):

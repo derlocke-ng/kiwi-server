@@ -17013,15 +17013,16 @@ class Control:
             return {"ok": True, "waiting": []}
         may = [r["name"] for r in self.device_rows() if not r["name"].endswith("-join") and r["admin"]]
         anew = self.was_restored()
-        if anew and may and getattr(self, "_followed", None) in may:        # (one was on it: it may sleep while the person reads on)
+        was, name = getattr(self, "_followed", (None, None))
+        if was == anew and name in may:         # (it has shown that it can: it may sleep while the person reads on)
             return {"ok": True, "waiting": []}
         # eight at a time, each question asks the masters; the next time the next eight: one added last may come last in the list
         first = getattr(self, "_reach_from", 0) % len(may) if may else 0
-        self._reach_from = first + 8 if len(may) > 8 else 0
+        self._reach_from = (first + 8) % len(may) if len(may) > 8 else 0
         for n in (may[first:] + may[:first])[:8]:
             got = self.device_seen(n) or {}
             if got.get("on") if anew else got.get("seen"):
-                self._followed = n if anew else None        # (one seen before the restore has shown nothing)
+                self._followed = anew, n        # (one seen before the restore has shown nothing: asked anew after it)
                 return {"ok": True, "waiting": []}
         return dict({"ok": False, "waiting": may}, **({"restored": True} if anew else {}))
 

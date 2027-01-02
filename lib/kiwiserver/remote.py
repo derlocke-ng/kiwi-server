@@ -31,8 +31,8 @@ from .util import KiwiError, NamedError
 # ServerAlive: a machine switched off while a connection to it is open (a kept one above all,
 # _reused) is noticed within half a minute; without it a call through that connection waited
 # forever, and the control page stayed on "Checking your machines…" (lemonaide, 1 Dec 2026).
-SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ControlMaster=no", "-o", "ControlPath=none",
-            "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]
+ALIVE = ["-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]
+SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ControlMaster=no", "-o", "ControlPath=none"] + ALIVE
 KNOWN_HOSTS = ""   # the fleet's own known_hosts (secrets/known_hosts): set by configure()
 IDENTITIES = []    # private keys of the fleet's admin.ssh_keys that exist next to their .pub
 CERTIFICATES = []  # and what says who uses them (sshca.own_certificate): the machines' sshd log its name

@@ -26,7 +26,7 @@ import tempfile
 import time
 
 from . import targets as systems
-from . import atrest, remote, util
+from . import atrest, backup, remote, util
 from .targets.coreos.adopt import run_coreos  # noqa: F401
 from .targets.debian.adopt import network_script, script  # noqa: F401
 from .util import KiwiError
@@ -270,7 +270,8 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
     if not re.fullmatch(r"[a-zA-Z0-9._:%][a-zA-Z0-9._:%-]*", remote.address_of(login)) or user[0].startswith("-"):
         raise KiwiError("Give one SSH login and address.")
     sudo = "" if user[0] == "root" else "sudo "
-    with tempfile.TemporaryDirectory(prefix="kiwi-adopt-", dir=remote.ram_folder()) as tmp:
+    # (Stop ends the command with SIGTERM: the password must not stay in RAM, as it did in the lab, 2 Jan 2027)
+    with backup.stopped_as_interrupt(), tempfile.TemporaryDirectory(prefix="kiwi-adopt-", dir=remote.ram_folder()) as tmp:
         trust, key, another, known = _host_key(host, login, tmp, runner, new_host_key, fingerprint, password is None, proven)
         env = remote.no_desktop_askpass()     # on this terminal, never the desktop's dialog
         if password:                        # no terminal: ssh asks the launcher, which reads it from RAM
@@ -279,7 +280,7 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
         # IdentitiesOnly: an agent with many keys offers them all and the board hangs up before it
         # asks for its password ("Too many authentication failures", 23 Nov 2026)
         opts = ["-o", "ConnectTimeout=15", "-o", "ControlMaster=auto", "-o", "ControlPath=%s/c" % tmp,
-                "-o", "ControlPersist=120", "-o", "IdentitiesOnly=yes"] + remote.jump_opts()
+                "-o", "ControlPersist=120", "-o", "IdentitiesOnly=yes"] + remote.ALIVE + remote.jump_opts()
         if remote.KNOWN_HOSTS and os.path.isfile(host.fleet.resolve_path("secrets/admin_ed25519")):
             opts += ["-i", host.fleet.resolve_path("secrets/admin_ed25519")]    # a board kiwi-server built takes it
             # and the person's own keys, which a rented server was ordered with: with an -i, ssh leaves its usual ones out

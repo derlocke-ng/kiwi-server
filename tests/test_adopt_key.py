@@ -3,6 +3,7 @@ import contextlib
 import functools
 import io
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -72,6 +73,23 @@ class HostKey(server.Base):
                 self.assertNotIn("KIWI_ASKPASS_FILE", env)
                 self.assertIsNone(data)
             self.assertFalse(os.path.exists(self.known))
+
+    def test_stop_takes_the_password_along_and_a_machine_that_went_away_is_noticed(self):
+        """In the lab (2 Jan 2027) the server lost its power during a takeover: the job ran on for good, and after Stop the password lay in RAM."""
+        files = []
+
+        def stopped(argv, **kw):
+            if "KIWI_ASKPASS_FILE" in (kw.get("env") or {}):
+                files.append(kw["env"]["KIWI_ASKPASS_FILE"])
+                self.assertEqual(util.read_text(files[0]), "example")
+                self.assertIn("ServerAliveInterval=10", argv)
+                if "adopt.sh" in argv[-1]:
+                    os.kill(os.getpid(), signal.SIGTERM)
+            return self.ssh(argv, **kw)
+        with self.assertRaises(KeyboardInterrupt):
+            adopt.run(self.host, self.login, runner=stopped, password="example", fingerprint=self.ed[1])
+        self.assertEqual(len(files), 2)
+        self.assertFalse(os.path.exists(os.path.dirname(files[0])))
 
     def test_confirm_the_second_key_on_its_port(self):
         self.login = "ssh://" + self.login + ":2200"

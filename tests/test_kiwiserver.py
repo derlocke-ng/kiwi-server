@@ -20093,7 +20093,7 @@ class TestControl(StoreBase):
         self.assertTrue(c.login("another long password", "1.1.1.2"))
         self.assertFalse(c.locked())
         self.assertEqual(c.rotation(), {"pending": [], "last": None, "seed_pending": [], "seed_last": None, "machine_pending": [], "machine_last": None, "seed_desktops": [],
-                                        "seed_left": [], "seed_off": [], "rings": [], "ca": None, "wireguard": []})
+                                        "seed_left": [], "seed_off": [], "rings": [], "ca": None, "wireguard": [], "boot_pcs": []})
         write(os.path.join(self.tmp, "secrets", "rotation.json"),
               json.dumps({"ssh": {"done": ["a"]}, "seed": {"done": []}, "last": {"seed": "2026-11-13T10:00:00"}}))
         with mock.patch.object(c, "fleet_info", lambda **_k: {"hosts": [{"name": "a"}, {"name": "b"}]}):
@@ -20101,7 +20101,7 @@ class TestControl(StoreBase):
             self.assertEqual(rot.pop("seed_left"), [])           # (while one is under way, seed_pending is the list)
             self.assertEqual(rot.pop("seed_off"), [])
             self.assertEqual(rot, {"pending": ["b"], "last": None, "seed_pending": ["a", "b"],
-                                            "seed_last": "2026-11-13T10:00:00", "machine_pending": [], "machine_last": None, "seed_desktops": [], "rings": [], "ca": None, "wireguard": []})
+                                            "seed_last": "2026-11-13T10:00:00", "machine_pending": [], "machine_last": None, "seed_desktops": [], "rings": [], "ca": None, "wireguard": [], "boot_pcs": []})
         self.assertEqual(c.argv("rotate-seed", ["b"])[-7:], ["rotate", self.f.path, "seed", "--asked", config.Fleet.load(self.f.path).seed_id(), "--waive", "b"])
         self.assertEqual(c.argv("rotate", ["b"])[-5:], ["rotate", self.f.path, "ssh", "--waive", "b"])   # the page's Leave out
         self.assertEqual(c.argv("rotate-ring", [], module="house")[-4:], ["rotate", self.f.path, "ring", "house"])
@@ -23872,6 +23872,8 @@ class TestWeb(WebBase):
             def __init__(self, end):
                 self.answers = [(200, {"text": "adopting deb\n", "offset": 13, "state": "running"}),
                                 (200, {"text": "", "offset": 13, "state": end})]
+                if end == "failed":                                     # (asked once more: was it the SSH host key, still to be confirmed?)
+                    self.answers.append((200, {"state": end, "error": "no route to the machine"}))
 
             def call(self, method, where, body=None):
                 return self.answers.pop(0)

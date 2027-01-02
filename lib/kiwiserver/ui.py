@@ -2292,9 +2292,10 @@ def ticked_bar():
     sides draw every button of it (Kiwi Server had a list of its own, without Update and Restart: 22 Dec 2026), one in
     sight (ticked_first) and the others in the ⋮ beside it."""
     return {"hint": "Select several to act on:", "more": "More actions",
-            # (its question names who is woken and who is not and why: power_on_ask)
+            # (its question names who is woken and who is not and why: power_on_ask. `switch`: the question's switch for Kiwi, which draws
+            # the bar from here; `when`: only with a ticked row that has this field)
             "machines": [dict(button("Power on", "ticked:wake", ask=["Power on the ticked machines?", POWER_ON_BODY, "Power on"]),
-                              tip="Another machine of their LAN wakes the ticked machines"),
+                              tip="Another machine of their LAN wakes the ticked machines", switch=UNLOCK_SWITCH),
                          dict(button("Check now", "ticked:status"), tip="A status check of the ticked machines"),
                          dict(button("Preview", "ticked:plan"),
                               tip="Shows what Apply would change on the ticked machines. Changes nothing."),
@@ -2308,7 +2309,7 @@ def ticked_bar():
                          # (the page's script puts the ticked machines' names into its question: power.several)
                          dict(button("Reboot", "ticked:reboot", ask=["Reboot the ticked machines?", "One after the other, the next "
                                                                      "when the one before is back.", "Reboot"]),
-                              tip="The ticked machines restart one after the other")],
+                              tip="The ticked machines restart one after the other", switch=dict(UNLOCK_SWITCH, when="too"))],
             "desktops": [dict(button("Update OS", "ticked:desk-update"), tip="The ticked desktops' OS update, now"),
                          dict(button("Restart", "ticked:desk-restart", ask=["Restart the ticked desktops?", "Whoever is logged in has 5 "
                                                                             "minutes to save. Only managed desktops restart.", "Restart"]),

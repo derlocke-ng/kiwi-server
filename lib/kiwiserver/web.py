@@ -3012,7 +3012,7 @@ def wants_json(request):
 # what the page hands ui.machine of a machine's listing, as the app hands it all of `list`'s (a key missing here is a
 # field the page shows empty while the app shows it: At boot on the Overview, 25 Dec 2026)
 LISTED = ("role", "standby_of", "second_of", "going_back", "standby_waits", "hostname", "modules", "phase", "site", "reported", "vpn_ip",
-          "applied", "wol", "wake", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "unlock_sent", "provider", "ai", "offsite", "unbacked", "keep_ready",
+          "applied", "wol", "wake", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "unlock_sent", "unlock_too", "provider", "ai", "offsite", "unbacked", "keep_ready",
           "standby", "address", "at_boot", "join_waiting")
 
 
@@ -3103,7 +3103,7 @@ def make_app(control: Control):
         from . import power as powermod
         said = powermod.words(action, master=m.get("role") == "master", control="control" in (m.get("modules") or []),
                               opens=m.get("opens") or "", ssh=bool(m.get("unlock_ssh")), wake=uimod.wake_of(m),
-                              rented=bool(m.get("provider")), self_unlock=self_unlock, sends=bool(m.get("unlock_sent")))
+                              rented=bool(m.get("provider")), self_unlock=self_unlock, sends=bool(m.get("unlock_sent")), switch=bool(m.get("unlock_too")) and not self_unlock)
         return "%s %s%s? %s" % ("Reboot" if action == "restart" else "Power off", m.get("name") or "it",
                                 " with self-unlock" if self_unlock else "", " ".join(said))
     env.globals.update(power_ask=power_ask, system=systems.get)
@@ -4120,7 +4120,7 @@ def make_app(control: Control):
                         "again": h["name"] in again and h.get("phase") in ("enroll", "build", "install"), "wol": bool(h.get("wol")),
                         "wake": h.get("wake") if isinstance(h.get("wake"), dict) else None,       # (Power on as it last said: wake.able)
                         "opens": h.get("opens") or "", "unlock_ssh": bool(h.get("unlock_ssh")), "luks_kept": bool(h.get("luks_kept")),
-                        "unlock_sent": bool(h.get("unlock_sent")), "at_boot": h.get("at_boot") or "",
+                        "unlock_sent": bool(h.get("unlock_sent")), "unlock_too": bool(h.get("unlock_too")), "at_boot": h.get("at_boot") or "",
                         "luks_disk": bool(h.get("luks_disk")), "luks_waits": bool(h.get("luks_waits")),
                         "over_vpn": bool(h.get("over_vpn")) and h.get("role") != "master", "control_url": h.get("control_url") or "",
                         "locked": bool((s or {}).get("locked")), "stage": (s or {}).get("stage") or "",
@@ -8169,7 +8169,7 @@ def make_app(control: Control):
     @app.post("/run")
     def run(request: Request, action: str = Form(...), host: list[str] = Form([]), csrf: str = Form(""), at: str = Form(""),
             module: str = Form(""), only: str = Form(""), again: str = Form(""), confirmed: str = Form(""), peer_confirmed: str = Form(""),
-            after: str = Form("")):
+            after: str = Form(""), no_unlock: str = Form("", alias="no-unlock")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -8182,6 +8182,8 @@ def make_app(control: Control):
         if action not in ACTIONS:
             return went(request, from_page, error="unknown action")
         at, module = at.strip(), module.strip()         # (once, before the role is asked: " self" is "self" to the job)
+        if no_unlock and action in ("reboot", "wake") and not at:     # (Unlock it too, turned off in its question)
+            at = "no-unlock"
         need_job(request, action, at, module)
         if action == "remove-left" and confirmed != "1":
             return went(request, from_page, error="Confirm the folders on the machine page first.")
@@ -8349,8 +8351,8 @@ def make_app(control: Control):
         if len(hosts) > HOSTS_MOST:
             return went(request, "/machines", error="more than %d machines in one job" % HOSTS_MOST)
         try:
-            # (Power on: Unlock it too is on unless its question's switch was turned off)
-            at = "no-unlock" if action == "wake" and form.get("no-unlock") else ""
+            # (Unlock it too is on unless the question's switch was turned off)
+            at = "no-unlock" if action in ("wake", "reboot") and form.get("no-unlock") else ""
             jid = await run_in_threadpool(control.start, action, hosts, user=u, at=at, **({"after": after} if after else {}))
         except KiwiError as e:
             return went(request, "/machines", error=e)
@@ -12132,7 +12134,8 @@ def make_app(control: Control):
                            if fields["at"] == "on" else "Restart %s into its own system?" % machine)
                 return {"post": "/run", "fields": fields, "confirm": ask}
             if verb == "run":
-                return run(rest.split(":")[0])
+                asked = uimod.power_on_one(dict((by.get(host) or {}).get("page") or {}, name=host)) if rest.split(":")[0] == "wake" else None
+                return dict(run("wake"), confirm=" ".join(asked[:2]), verb=asked[2], switch=asked[3]) if asked else run(rest.split(":")[0])
             if verb == "unlock-data":
                 return run("unlock", at="data")
             if verb == "backup-get":
@@ -12199,7 +12202,8 @@ def make_app(control: Control):
                        "apply": "Apply %s again? Apps that changed restart for a moment." % host,
                        "update": "Update %s? Its OS and apps to the newest; apps restart for a moment, and it reboots "
                                  "where an update needs it." % host}.get(key)
-                return dict(run(key), confirm=ask) if ask else run(key)
+                # (the switch in Reboot's question, for Kiwi too: turned off, the job goes with at=no-unlock)
+                return dict(run(key), confirm=ask, **({"switch": uimod.UNLOCK_SWITCH} if key == "reboot" and m.get("unlock_too") else {})) if ask else run(key)
             if verb == "boot-key-accept":   # boot-key-accept:SHA256:…:MACHINE, asked first
                 fp = rest.rsplit(":", 1)[0]
                 return {"post": "/run", "fields": {"action": "boot-key-accept", "host": host, "at": fp},

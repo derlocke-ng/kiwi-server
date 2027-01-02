@@ -2724,7 +2724,7 @@ def cmd_list(args):
                      "wake": wakemod.able(h, cards.get(h.name)),
                      # how its disk opens at boot (unlock._way) and whether its LUKS password can be sent over SSH: what
                      # the Reboot and Power off questions say on every surface (power.words)
-                     "opens": disk_opens(fleet, h), "unlock_ssh": unlock.takes_password(h), "unlock_sent": _sends_password(h),
+                     "opens": disk_opens(fleet, h), "unlock_ssh": unlock.takes_password(h), "unlock_sent": _sends_password(h), "unlock_too": _unlocks_too(h),
                      "at_boot": str((h.cfg.get("unlock") or {}).get("at_boot") or "automatic"),
                      # a LUKS password of it is in the network's secrets (yes or no, never the password): its Show button
                      "luks_kept": unlock._way(h) not in ("not encrypted", "in RAM") and bool(luks.shown_key(h)),
@@ -16753,6 +16753,13 @@ def _sends_password(host):
     return unlock.ssh_only(host) and _can_send_password(host, agentmod.control_host(host.fleet))
 
 
+def _unlocks_too(host):
+    """Does "Unlock it too" change anything for this machine? Without it its disk waits for a person after a Reboot or Power on: for its LUKS
+    password, which the control node sends, or for Unlock disk (At boot is On demand or Planned restarts, or paused). One that opens by itself
+    needs no switch in the question."""
+    return _sends_password(host) or unlock._way(host) == "by itself" and unlock.waits_for_a_person(host)
+
+
 def _unlocking(args, host):
     """The control node's restart job already says when it will send the password."""
     return (args.action == "restart" and args.yes and not args.dry_run and not args.porcelain and not getattr(args, "no_unlock", False)
@@ -16801,7 +16808,9 @@ def reboot_several(args, fleet, roles, ms, hosts):
                                      and not _sent_later(args, fleet, h)],
                              control=me is not None and me.name in names)
     if args.porcelain:
-        print(json.dumps({"hosts": names, "action": args.action, "what": [words]}))
+        from . import ui
+        print(json.dumps(dict({"hosts": names, "action": args.action, "what": [words]}, **(
+            {"switch": ui.UNLOCK_SWITCH} if not getattr(args, "no_unlock", False) and any(map(_unlocks_too, hosts)) else {}))))
         return
     print(words)
     sys.stdout.flush()
@@ -16852,9 +16861,11 @@ def cmd_power(args):
     host = hosts[0]
     if host.role in roles:
         rolesmod.resolve_settings(roles[host.role], host, ms)       # its modules: the control page, say
-    words = powermod.what(host, roles, args.action, self_on, unlocking=_unlocking(args, host), sends=_sent_later(args, fleet, host))
+    too = args.porcelain and args.action == "restart" and not self_on and not getattr(args, "no_unlock", False) and _unlocks_too(host)
+    words = powermod.what(host, roles, args.action, self_on, unlocking=_unlocking(args, host), sends=_sent_later(args, fleet, host), switch=too)
     if args.porcelain:
-        print(json.dumps({"host": host.name, "action": args.action, "what": words}))
+        from . import ui
+        print(json.dumps(dict({"host": host.name, "action": args.action, "what": words}, **({"switch": ui.UNLOCK_SWITCH} if too else {}))))
         return
     for w in words:
         print(w)

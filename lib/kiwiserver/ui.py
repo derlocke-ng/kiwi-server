@@ -413,6 +413,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "luks_disk": bool(listed.get("luks_disk")), "luks_waits": bool(listed.get("luks_waits")),    # New LUKS password…
             "opens": listed.get("opens") or "",                   # how its disk opens at boot (cli.disk_opens)
             "unlock_sent": bool(listed.get("unlock_sent")),       # after a person's Reboot the control node sends its LUKS password
+            "unlock_too": bool(listed.get("unlock_too")),         # Reboot asks with the switch Unlock it too (cli._unlocks_too)
             # added with the Debian it runs: waits for its adoption, or for its first apply after it (machtable)
             "adopts": machtable.not_adopted(listed) and phase != "invalid", "adopted": machtable.not_set_up(listed),
             "provider": listed.get("provider") or "",             # its hosting provider (vps.provider): Restart at provider
@@ -2205,6 +2206,7 @@ def machine_cells(m, net, now, masters):
     return {"name": m["name"], "go": "/hosts/%s" % m["name"], "tick": m["phase"] not in machtable.FRESH, "tags": more,
             # for the question before Reboot: its disk waits for its LUKS password after; the control page goes with it
             "waits": m["x"]["opens"].startswith("by a person") and not m["x"].get("unlock_sent"), "control": "control" in m["modules"],
+            "too": bool(m["x"].get("unlock_too")),          # (and whether it asks with the switch Unlock it too)
             # for the bar's Power on: it does not answer, and whether a packet wakes it, or why not (wake.able)
             "away": away, "wakes": away and bool(wakes["can"]),
             "why": {"line": wakes["line"] or NO_WAKE, "go": settings_at(m["name"], wakes["go"]) if wakes.get("go") else "",
@@ -2272,8 +2274,15 @@ def power_on_ask(names, not_woken):
             "names": ", ".join(names), "not": not_woken, "switch": UNLOCK_TOO, "verb": "Power on"}
 
 
+def power_on_one(m):
+    """Power on's question for one machine: [heading, body, verb, switch], or None where it goes at once: its disk opens by itself."""
+    return ["Power on %s?" % m["name"], "Another machine of its LAN wakes it.", "Power on", UNLOCK_SWITCH] if m.get("unlock_too") else None
+
+
 POWER_ON_BODY = "Another machine of their LAN wakes them. It waits until each one answers."
 UNLOCK_TOO = "Unlock it too"
+# the switch in the question of Reboot and Power on, on unless a person turns it off: then the job goes with at=no-unlock
+UNLOCK_SWITCH = {"name": "no-unlock", "label": UNLOCK_TOO, "off": True}
 POWER_ON_NONE = "None of them can be woken"
 POWER_ON_ALREADY = "it is on"
 

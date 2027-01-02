@@ -154,6 +154,26 @@ class TestSteps(WebBase):
                 said = html.unescape(self.ask("/hosts/papaya")[1])
                 self.assertIn("Reboot papaya? It is away for a few minutes. Its disk waits for its LUKS password: " + want, said)
 
+    def test_reboot_and_power_on_ask_with_unlock_it_too(self):
+        """The switch is data in the act, so Kiwi draws it as the page does; a machine whose disk unlocks by itself has none."""
+        self.login()
+        switch = {"name": "no-unlock", "label": "Unlock it too", "off": True}
+        for too in (True, False):
+            info = {"hosts": [row("sorbet", "master", "applied"),
+                              row("papaya", opens="by a person", unlock_ssh=True, unlock_sent=True, unlock_too=too, wol=True)]}
+            with self.subTest(too=too), patched(self.network(info)):
+                def act(do):
+                    with urllib.request.urlopen(urllib.request.Request(self.url + "/api/act", json.dumps({"do": do, "here": "/hosts/papaya"}).encode(), {
+                            "Authorization": "Bearer tok", "Content-Type": "application/json"})) as r:
+                        return json.loads(r.read())
+                reboot, wake = act("machine:reboot:papaya"), act("run:wake:papaya")
+                self.assertEqual(reboot.get("switch"), switch if too else None)
+                self.assertIn("Unlock it too sends it." if too else "the control node sends it.", reboot["confirm"])
+                self.assertNotIn("switch", act("machine:poweroff:papaya"))
+                self.assertNotIn("switch", act("machine:reboot-self:papaya"))
+                self.assertEqual((wake.get("switch"), wake.get("confirm"), wake["fields"]), (
+                    switch if too else None, "Power on papaya? Another machine of its LAN wakes it." if too else None, {"action": "wake", "host": "papaya"}))
+
     def same_as_the_page(self, steps, home):
         shown = cards(home)
         self.assertEqual(sorted(shown), sorted(steps))                      # one step per card, no more

@@ -752,6 +752,29 @@ class TestUnlockToo(t.Base):
             cli.cmd_power(self.parser.parse_args(["power", self.f.path, "pear", "restart", "--yes"]))
         here.assert_not_called()
 
+    def test_the_question_has_the_switch_where_it_changes_something(self):
+        """Unlock it too stood in Power on's question for several machines alone, and a Reboot always unlocked (the app session, 1 Jan 2027)."""
+        self.at_home()
+
+        def asked(*words):
+            return json.loads(self.power(*words, "--porcelain"))
+        one = asked("pear", "restart")
+        self.assertEqual(one["switch"], {"name": "no-unlock", "label": "Unlock it too", "off": True})
+        self.assertEqual(one["what"][-1], "Its disk waits for its LUKS password: Unlock it too sends it.")       # (true with the switch off too)
+        self.assertEqual(asked("pear", "fig", "restart")["switch"], one["switch"])
+        for words in (("pear", "off"), ("pear", "restart", "--no-unlock"), ("pear", "fig", "restart", "--no-unlock"), ("lime", "restart")):
+            self.assertNotIn("switch", asked(*words), words)
+        with mock.patch.object(unlock, "_boot_key_of", return_value=""):         # (nobody can send it: the switch would change nothing)
+            self.assertNotIn("switch", asked("pear", "restart"))
+        for waits in (True, False):             # its Tang servers open it: by themselves, or after a person's word (At boot)
+            with self.subTest(waits=waits), mock.patch.object(unlock, "_way", return_value="by itself"), \
+                    mock.patch.object(cli, "_sends_password", return_value=False), mock.patch.object(unlock, "waits_for_a_person", return_value=waits):
+                got = asked("pear", "restart")
+                self.assertEqual("switch" in got, waits)
+                self.assertEqual(got["what"][-1], "Its disk waits for Unlock disk: Unlock it too does that." if waits else
+                                 "Its disk unlocks by its Tang servers, when enough of them answer.")
+                self.assertEqual("switch" in asked("pear", "fig", "restart"), waits)
+
     def test_the_question_for_several_names_only_whom_nobody_unlocks(self):
         self.at_home()
         said = json.loads(self.power("pear", "fig", "restart", "--porcelain"))["what"][0]

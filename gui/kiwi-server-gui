@@ -13501,6 +13501,8 @@ class Window(Adw.ApplicationWindow):
                 return lambda: self.spawn(["unlock", path, host, "--self", state], "%s: Self-unlock %s…" % (host, state))
             if not host:                # the whole network (Check names)
                 return lambda: self.spawn([run, path], "%s…" % label)
+            if run == "wake":
+                return lambda: self.power_on(host)
             return lambda: self.spawn([run, path, host], "%s: %s…" % (host, label))
         if verb == "machine":
             key = rest.split(":")[0]
@@ -15223,22 +15225,28 @@ class Window(Adw.ApplicationWindow):
         def work():
             rc, out, err = run_cli(self.cli, ["power", self.doc.path] + names + [act, "--porcelain"] + more)
             try:
-                words = json.loads(out)["what"] if rc == 0 else None
-            except (ValueError, KeyError):
-                words = None
-            GLib.idle_add(ask, words, err)
+                said = json.loads(out) if rc == 0 else {}
+                words, switch = said.get("what"), said.get("switch")
+            except (ValueError, AttributeError):
+                words = switch = None
+            GLib.idle_add(ask, words, err, switch)
 
-        def ask(words, err):
+        def ask(words, err, switch=None):
             if words is None:
                 self.alert("Not possible", (err or "no answer").strip().replace("error: ", ""))
                 return False
-            dlg = Adw.AlertDialog(heading="%s %s?" % (label, what), body=" ".join(words))
+            dlg, too = Adw.AlertDialog(heading="%s %s?" % (label, what), body=" ".join(words)), None
+            if switch:                  # (Unlock it too, as in Power on's question: on unless a person turns it off)
+                too = Adw.SwitchRow(title=switch["label"], active=True)
+                rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+                rows.append(too)
+                dlg.set_extra_child(rows)
             dlg.add_response("cancel", "Cancel")
             dlg.add_response("go", label)
             dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
             dlg.set_close_response("cancel")
             dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
-                ["power", self.doc.path] + names + [act, "--yes"] + more,
+                ["power", self.doc.path] + names + [act, "--yes"] + more + (["--" + switch["name"]] if too and not too.get_active() else []),
                 "%s %s…" % ("Rebooting" if act == "restart" else "Powering off", ", ".join(names))))
             dlg.present(self)
             return False
@@ -15262,11 +15270,31 @@ class Window(Adw.ApplicationWindow):
         b.connect("clicked", go)
         return b
 
+    def power_on(self, name):
+        """Power on for one machine: at once where its disk opens by itself, else asked with the switch Unlock it too (ui.power_on_one)."""
+        asked, args = uimod.power_on_one(self.ui_machine(name)), ["wake", self.doc.path, name]
+        if not asked:
+            return self.spawn(args, "Powering on %s…" % name)
+        heading, body, verb, switch = asked
+        dlg, too = Adw.AlertDialog(heading=heading, body=body), Adw.SwitchRow(title=switch["label"], active=True)
+        rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+        rows.append(too)
+        dlg.set_extra_child(rows)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", verb)
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
+            args + ([] if too.get_active() else ["--" + switch["name"]]), "Powering on %s…" % name))
+        dlg.present(self)
+
     def wake_group(self, name):
         """A machine on site that is off, with Wake-on-LAN on (network.wol): another of its LAN wakes it."""
         g = Adw.PreferencesGroup(title="Powered off?")
         row = plain_row("Power on", "Another machine of its LAN sends it the Wake-on-LAN signal")
-        row.add_suffix(self.action_button("Power on", ["wake", self.doc.path, name], "Powering on %s…" % name))
+        b = Gtk.Button(label="Power on", valign=Gtk.Align.CENTER, css_classes=["flat"])
+        b.connect("clicked", lambda _b: self.power_on(name))
+        row.add_suffix(b)
         g.add(row)
         return g
 

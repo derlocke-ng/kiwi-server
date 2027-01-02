@@ -10686,7 +10686,12 @@ class Window(Adw.ApplicationWindow):
             return "asking the machines…"
         if self.polling and not self.checked:
             return "checking the machines…"
-        return "checked %s" % timed(self.checked, "%H:%M:%S") if self.checked else ""
+        return uimod.checked_at(timed(self.checked, "%H:%M:%S"), self.asks_itself()) if self.checked else ""
+
+    def asks_itself(self):
+        """The network has a control node and it does not answer (nor restart as planned): this computer asks the machines."""
+        return bool(self.node_away and self.doc.path and not self.node_goes()
+                    and os.path.isfile(os.path.join(self.doc.dir, "control", "remote")))
 
     def render_current(self):
         self.update_header()
@@ -13386,7 +13391,7 @@ class Window(Adw.ApplicationWindow):
                 "asking": self.fleet_info.get("asking") or [], "restored": self.fleet_info.get("restored") if self.doc.path else None,
                 "pcs_waiting": sorted(n for n, r in (self.computer_reports or {}).items() if r.get("waits")) if self.doc.path else [],
                 "pcs_away": sorted(n for n, r in (self.computer_reports or {}).items() if r.get("waits_away")) if self.doc.path else [],
-                "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
+                "node_away": self.asks_itself(), "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
                 "silent": self.silent if self.doc.path else [], "device_count": self.device_count(),
                 "reset": self.reset if self.doc.path else None, "unsaved": self.unsaved if self.doc.path else None,
                 "emergency_logins": self.emergency_logins if self.doc.path else None, "joining": self.joining if self.doc.path else None,
@@ -16428,6 +16433,8 @@ class Window(Adw.ApplicationWindow):
         if isinstance(unlock, UnlockDialog):
             unlock.looked()
         self.notify_waits()
+        if live and live.get("from") != "control" and any(h.get("soon") for h in live["hosts"]):
+            GLib.timeout_add_seconds(5, self.poll_soon)         # (it starts: seen within seconds, not at the next minute)
         return False
 
     def notify_waits(self):

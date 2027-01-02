@@ -70,7 +70,7 @@ from . import addflow, addone, applyask, areas, bootopen, card, careful, facts, 
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
-         "off": "Switched off"}
+         "starting": "Starting", "off": "Switched off"}
 FRESH = ("enroll", "build", "install", "bare")          # `list --porcelain`'s phases before a first apply
 QUIETABLE = ("vpn-firewall", "disk-plain", "data-disk-plain", "data-disk", "swap-plain", "clock", "memory", "failed-units", "update-missed", "crash-loop",
              "unhealthy", "not-applied", "reboot-waits", "image-waits", "image-failed", "master-away", "master-link", "one-admin-device")
@@ -1226,7 +1226,7 @@ def summary(net, n):
         # "Nothing is wrong. 1 waiting for unlock.", and "Everything runs" beside a machine whose disk is locked)
         text, level = " · ".join("%d %s" % (by[k], one if by[k] == 1 else many) for k, one, many, _l in machtable.STATES
                                  if k in ("unlock", "warn") and by.get(k)), "warn"
-    elif by.get("ok", 0) == total and not by.get("restarting") and not by.get("off"):
+    elif by.get("ok", 0) == total and not by.get("restarting") and not by.get("starting") and not by.get("off"):
         text, level = "All %d machines are OK" % total if total != 1 else "The machine is OK", "ok"
     else:                           # (nothing wrong, and some not answering for a reason: restarting, suspended, not installed …)
         text, level = "Nothing is wrong. %s." % ", ".join("%d %s" % (x["n"], x["words"]) for x in c["list"]).capitalize(), "ok"
@@ -1279,7 +1279,12 @@ def checked_line(net):
         return "asking the machines…"
     if net.get("polling") and not net.get("checked"):
         return "checking the machines…"
-    return "checked %s" % util.at(net["checked"], "%H:%M:%S") if net.get("checked") else ""
+    return checked_at(util.at(net["checked"], "%H:%M:%S"), net.get("node_away")) if net.get("checked") else ""
+
+
+def checked_at(when, node_away=False):
+    """`node_away`: the network has a control node and it does not answer, so this computer asked the machines itself."""
+    return "checked %s%s" % (when, ", control node does not answer" if node_away else "")
 
 
 # ---- a machine ----
@@ -1813,12 +1818,13 @@ def machine_overview(m, first="", titles=None):
         # that is switched on (514 step 2). Off on demand has no field (on_demand): it stays as it is
         slept = m["state"] == "asleep" and why.get("title") == "Suspended"
         # Power on only where it can wake it, as it last said; else its own row says why and leads to Wake-on-LAN (459)
-        can = wake_of(m)["can"]
+        on = m["state"] == "starting"           # (it runs already: nothing to power on)
+        can = wake_of(m)["can"] and not on
         parts.append(group("", [row(word(m["state"]), why.get("line") or "", info=why.get("info") or "",
                                     go=settings_at(name, "base:Machine") if slept else None,
                                     buttons=[button("Power on", "run:wake:%s" % name, "suggested")] if can else
                                     [button("Wake-on-LAN", settings_at(name, "base:LAN"), "flat")] if slept and not power_on_rows(m) else [])]
-                           + power_on_rows(m)))
+                           + ([] if on else power_on_rows(m))))
     if m["answered"] and not m["ok"] and "resolve" in m["output"]:
         parts.append(group("Address", [row("Its name does not resolve from here", "No other address of it is on record",
                                            info="Applied once over its IP address, Kiwi Server remembers that address.",
@@ -2246,7 +2252,7 @@ def counts(net):
     t = machtable.table(table_input(net), "", net.get("titles") or {})
     by = {c["key"]: c["n"] for c in t["counts"]}
     # (one that restarts or was switched off on purpose is no "5 of 6": left out while it is)
-    return {"all": t["all"], "total": t["all"] - by.get("restarting", 0) - by.get("off", 0), "by": by, "list": [] if net.get("locked") else t["counts"],
+    return {"all": t["all"], "total": t["all"] - by.get("restarting", 0) - by.get("starting", 0) - by.get("off", 0), "by": by, "list": [] if net.get("locked") else t["counts"],
             "reachable": sum(by.get(k, 0) for k in ("ok", "warn", "bad", "unlock"))}
 
 

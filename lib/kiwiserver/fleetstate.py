@@ -21,7 +21,7 @@ import time
 from . import providers, util
 
 # Only the keeper sets VPN group times and records zone and disk checks from signed reports.
-HERE_ONLY = ("unlock_groups", "zones_held", "luks_tried", "unlock_restarts")
+HERE_ONLY = ("unlock_groups", "zones_held", "luks_tried", "unlock_restarts", "coming")
 NOT_RESTORED = HERE_ONLY + ("boot_ssh",)
 
 FILE = ".kiwi-state.json"

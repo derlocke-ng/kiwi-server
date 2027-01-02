@@ -2,6 +2,8 @@
 Description=kiwi stack: the ports this machine opens on the VPN
 DefaultDependencies=no
 RequiresMountsFor=/var/lib/kiwi-mesh
+# (nftables.service starts with `flush ruleset`, which takes these rules as well)
+After=nftables.service
 Wants=network-pre.target
 Before=network-pre.target kn-mesh.service kiwi-stack.service
 # (rules that do not load are tried several times in one apply: the next apply, with the right ones, starts it all the same)

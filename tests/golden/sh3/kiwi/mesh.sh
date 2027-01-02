@@ -42,6 +42,28 @@ SITE=kiwi-mesh-site
 near=${KIWI_MESH_NEAR:-/var/lib/kiwi-server/engine/site/peers}
 SITE_PORT=51830
 DIRECT=1
+
+cards() {   # the physical ones, and each VLAN, bond or bridge on one. Not: bridges for VMs and containers only, tunnels
+    local x n i list=()
+    for x in "$sys"/*/device; do if [ -e "$x" ]; then x=${x%/device}; list+=("${x##*/}"); fi; done
+    for (( i = 0; i < ${#list[@]}; i++ )); do
+        for x in "$sys/${list[i]}"/upper_*; do
+            n=${x##*/upper_}
+            [ -e "$x" ] && [[ " ${list[*]} " != *" $n "* ]] || continue
+            case $(cat "$sys/$n/uevent" 2>/dev/null) in *DEVTYPE=vxlan*) ;; *) list+=("$n") ;; esac
+        done
+    done
+    if [ -n "${list[*]}" ]; then printf '%s\n' "${list[@]}" | nameable | LC_ALL=C sort; fi
+}
+nameable() { # the names on stdin that nftables can take, in quotes; the kernel allows nearly every character
+    local n
+    while IFS= read -r n; do
+        case $n in
+            *[\"\\[:cntrl:]]*|*'*') echo "the card $n: nftables cannot take this name. Rename it, or its LAN gets into the VPN" >&2 ;;
+            *) printf '%s\n' "$n" ;;
+        esac
+    done
+}
 field() {   # SECTION KEY FILE: a value of the config
     awk -v s="[$1]" -v k="$2" '/^\[/ {in_s = ($0 == s)} in_s && $1 == k {sub(/^[^=]*=[ \t]*/, ""); print; exit}' "$3"
 }
@@ -695,6 +717,23 @@ N
         fi
         pc_sets || { pc_none; return 1; }
     }
+    ports_said='' cards_seen=- ports_looks=0
+    ports_look() {  # the rules of vpn-ports.sh: back when somebody took them away (`flush ruleset` of nftables.service), and with a
+        # bridge, bond or VLAN made since, whose LAN gets no way into the VPN either (not on a gateway node). Those of the last time stay
+        # listed for its first 30 looks, five minutes: after a restart a bridge may come up later than the watch
+        local ports=${KIWI_VPN_PORTS:-/home/user/docker/kiwi/vpn-ports.sh} now said='' keep=''
+        [ -r "$ports" ] && command -v nft >/dev/null 2>&1 || return 0
+        if ! nft list table inet kiwi_vpn_ports >/dev/null 2>&1; then
+            if said=$(/bin/bash "$ports" nft 2>&1); then echo "mesh: the rules for the ports open on the VPN were gone: loaded again"; fi
+            cards_seen=-
+        else
+            if (( ports_looks < 30 )); then keep=keep; ports_looks=$(( ports_looks + 1 )); fi
+            now="$keep $(cards 2>&1)"       # (with what it warns of: a name nftables cannot take)
+            if [ "$now" != "$cards_seen" ] && said=$(/bin/bash "$ports" cards $keep 2>&1); then cards_seen=$now; fi
+        fi
+        [ -z "$said" ] || [ "$said" = "$ports_said" ] || echo "$said" >&2
+        ports_said=$said
+    }
     pc_quiet() {    # a PC of which nothing came to kiwi-mesh-site for a minute is not there: through a master again
         local x pub rx
         local -A now=()
@@ -898,6 +937,7 @@ N
             if [ -n "$CARRIES" ] && [ -n "${!n_pc[*]}${!n_left[*]}" ] && ! home_rules; then pcs_count=0; fi       # (nor a PC here without its group's rules)
          # (somebody took the table away, and it does not come back)
             pc_quiet; dns_here; lan_ends
+            ports_look
         fi
         neighbours
         [ "$dns_said" != none ] || dns_here
@@ -1100,6 +1140,9 @@ N
 ports=${KIWI_VPN_PORTS:-/home/user/docker/kiwi/vpn-ports.sh}
 if [ -r "$ports" ] && command -v nft >/dev/null 2>&1 && ! nft list table inet kiwi_vpn_ports >/dev/null 2>&1; then /bin/bash "$ports" nft || true; fi
 mkdir -p "$net"
+# (a card, bridge, bond or VLAN that was not there at boot. One may still come: those of the last time stay listed until the watch looks)
+new_cards() { if [ -r "$ports" ] && command -v nft >/dev/null 2>&1; then /bin/bash "$ports" cards keep || true; fi; }
+new_cards
 one a
 one b
 # NetworkManager (CoreOS, desktops) leaves these interfaces to systemd-networkd, and kiwi-mesh-site to the watch
@@ -1140,6 +1183,7 @@ if command -v wg >/dev/null 2>&1; then
     if [ ! -e "$clock" ]; then
         for (( n = ${KIWI_MESH_CLOCK_WAIT:-90}; n > 0; n-- )); do
             [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" != yes ] || break
+            (( n % 10 )) || new_cards
             sleep 1
         done
         [ "$n" -gt 0 ] || echo "mesh: the clock is not synchronized yet: going on"

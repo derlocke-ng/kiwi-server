@@ -4,7 +4,7 @@ module:
   name: accounts-public
   title: Public accounts (Kanidm)
   summary: "Accounts for people from the Internet, apart from your own"
-  version: 1.0.8
+  version: 1.0.9
   description: "Accounts for strangers who sign up from the Internet: a second Kanidm with its own people, passwords, invite codes and sign-up page, apart from the network's own accounts. It signs people in to Forgejo and Nextcloud as a second provider and gives nobody rights. It needs a public name"
   category: security
   node_types: [master, node]
@@ -150,7 +150,7 @@ settings:
   - key: second_factor
     type: bool
     label: Require 2FA
-    help: "On: every account needs a passkey, or a password and a code from an authenticator app. Off: a password alone will do, and people may add a passkey or a code themselves."
+    help: "On: every new account needs a passkey, or a password and a code from an authenticator app. An account that already has only a password keeps getting in. Off: a password alone will do, and people may add a passkey or a code themselves."
     default: false
   - key: password_min_length
     type: int

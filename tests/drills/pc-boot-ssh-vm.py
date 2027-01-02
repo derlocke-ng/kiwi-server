@@ -979,8 +979,12 @@ def table():
 
 
 def down():
-    on("for d in %s pcboot-inst %s; do %s destroy $d >/dev/null 2>&1; %s undefine $d --nvram >/dev/null 2>&1; done; %s net-destroy pcboot-net; %s net-undefine pcboot-net; rm -rf %s" % (PC, HOME, V, V, V, V, D))
-    print(on("%s list --all --name | grep pcboot; %s net-list --all --name | grep pcboot; ls -d %s; ip link | grep pcboot; pgrep -af pcboot-lab/; true" % (V, V, D))[1])
+    # (virt-install makes a storage pool of the disks' folder by itself: it keeps the folder's name)
+    on("for d in %s pcboot-inst %s; do %s destroy $d >/dev/null 2>&1; %s undefine $d --nvram >/dev/null 2>&1; done; %s net-destroy pcboot-net; %s net-undefine pcboot-net; "
+       "%s pool-destroy pcboot-lab; %s pool-undefine pcboot-lab; rm -rf %s" % (PC, HOME, V, V, V, V, V, V, D))
+    left = on("%s list --all --name | grep pcboot; %s net-list --all --name | grep pcboot; %s pool-list --all --name | grep pcboot; ls -d %s 2>/dev/null; "
+              "ip link | grep pcboot; pgrep -af '[p]cboot-lab/'; true" % (V, V, V, D))[1].strip()
+    check(not left, "nothing of the lab is left on %s" % VMHOST, left)
 
 
 def main(argv):

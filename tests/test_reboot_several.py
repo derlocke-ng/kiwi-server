@@ -629,11 +629,30 @@ class TestTheControlNode(WebBase):
             self.assertIn("one machine at a time, not 2", self.ask(where)[1])
         self.assertEqual(started, [("reboot", [a, b])])
 
+    def test_unlock_it_too_turned_off_goes_with_the_job(self):
+        """The switch of Reboot's question, and of Power on's for one machine: no-unlock is what the form carries with it off."""
+        (a, b), started = self.names, []
+
+        def start(action, hosts, **kw):
+            started.append((action, list(hosts), kw.get("at")))
+            return "20261222-100000-abc"
+        with mock.patch.object(self.c, "start", start):
+            token = re.search(r'name="csrf" value="([^"]+)"', self.ask("/machines")[1]).group(1)
+            for where, hosts in (("/run", [a]), ("/run-many", [a, b])):
+                for action in ("reboot", "wake"):
+                    for off in ((), (("no-unlock", "1"),)):
+                        self.assertEqual(self.ask(where, [("csrf", token), ("action", action), *(("host", h) for h in hosts), *off])[0], 303)
+                        self.assertEqual(started.pop(), (action, hosts, "no-unlock" if off else ""))
+            # (Reboot with Self-unlock keeps its own word, and no other job takes it)
+            self.ask("/run", [("csrf", token), ("action", "reboot"), ("host", a), ("at", "self"), ("no-unlock", "1")])
+            self.ask("/run", [("csrf", token), ("action", "status"), ("host", a), ("no-unlock", "1")])
+        self.assertEqual(started, [("reboot", [a], "self"), ("status", [a], "")])
+
 
 class TestThePage(unittest.TestCase):
     def net(self):
-        def m(name, modules, opens):
-            return ui.machine(name, {"role": "node", "modules": modules, "phase": "applied", "applied": time.time(), "opens": opens},
+        def m(name, modules, opens, **more):
+            return ui.machine(name, {"role": "node", "modules": modules, "phase": "applied", "applied": time.time(), "opens": opens, **more},
                               {"state": "ok", "ok": True})
         return {"machines": [m("papaya", ["control"], "by itself"), m("lychee", [], "by a person (auto-unlock off)")], "info": {}, "locked": False,
                 "checked": time.time()}
@@ -645,6 +664,12 @@ class TestThePage(unittest.TestCase):
         self.assertEqual((rows["lychee"]["waits"], rows["lychee"]["control"]), (True, False))
         button = next(b for b in table["bar"]["machines"] if b["do"] == "ticked:reboot")
         self.assertEqual(button["label"], "Reboot")
+        # (Kiwi draws the bar from the model: its switch with the name of the rows' field it needs)
+        self.assertEqual({b["do"]: b["switch"] for b in table["bar"]["machines"] if b.get("switch")},
+                         dict.fromkeys(("ticked:wake", "ticked:reboot"), dict(ui.UNLOCK_SWITCH, when="too")))
+        # (and the app's own question for several: no switch that would change nothing)
+        self.assertEqual([ui.power_on_ask(["fig"], [], too)["switch"] for too in (True, False)], ["Unlock it too", ""])
+        self.assertEqual((rows["papaya"]["too"], rows["lychee"]["too"]), (False, False))
 
         class Ctx:
             tok, open_details = "", False
@@ -658,6 +683,23 @@ class TestThePage(unittest.TestCase):
         self.assertRegex(html, r'value="reboot"[^>]* data-ask="[^"]*Reboot the ticked machines\?')
         self.assertRegex(html, r'value="update"[^>]* data-ask="[^"]*Update the ticked machines\?')     # (its question was never shown)
         self.assertRegex(html, r'value="desk-restart"[^>]* data-ask="[^"]*Restart the ticked desktops\?')
+        self.assertNotIn(" data-too", html)
+        for m in table["groups"][0]["rows"]:
+            m["too"] = m["name"] == "lychee"        # (cli._unlocks_too: the script puts Unlock it too into the question of Reboot)
+        html = str(uihtml.table(table, Ctx()))
+        self.assertRegex(html, r'value="lychee"[^>]* data-too>')
+        self.assertNotRegex(html, r'value="papaya"[^>]* data-too')
+        self.assertRegex(html, r'value="reboot"[^>]* data-several="[^"]*Unlock it too')
+
+    def test_the_question_for_one_machine(self):
+        self.assertIsNone(ui.power_on_one({"name": "papaya"}))
+        asked = ui.power_on_one({"name": "papaya", "unlock_too": True})
+        self.assertEqual((asked[0], asked[2], asked[3]), ("Power on papaya?", "Power on", ui.UNLOCK_SWITCH))
+        said = json.loads(re.search(r'data-ask="([^"]*)"', uihtml.asks(None, " ".join(asked[:2]), asked[2], asked[3])).group(1).replace("&quot;", '"'))
+        self.assertEqual(said, ["Power on papaya?", "Another machine of its LAN wakes it.", "Power on", False, ui.UNLOCK_SWITCH])
+        # (a switch of a model's own question stays as it was: off until a person turns it on)
+        said = uihtml.asks(["Reinstall?", "", "Reinstall", {"name": "restart", "label": "Restart now"}])
+        self.assertNotIn("&quot;off&quot;", said)
 
 
 if __name__ == "__main__":

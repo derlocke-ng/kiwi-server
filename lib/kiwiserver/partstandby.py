@@ -1089,7 +1089,7 @@ def offers(m, others, now=None):
     before anything is done. A takeover without a person would go by the same rows."""
     now = time.time() if now is None else now
     known = m.get("standby") or {}
-    away = m.get("answered") and not m.get("ok") and not m.get("locked") and m.get("state") not in ("new", "restarting")
+    away = m.get("answered") and not m.get("ok") and not m.get("locked") and m.get("state") not in ("new", "restarting", "starting")
     if not away or m.get("phase") in ("enroll", "build", "install", "bare", "invalid"):
         return []
     out, begun = [], {x["part"] for x in known.get("started") or []}

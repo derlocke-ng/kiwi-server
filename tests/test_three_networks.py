@@ -78,6 +78,27 @@ class NoMasterTest(LockBase):
         self.assertIn("VPN subnet", body)
         self.assertNotIn("in your local network only", body)
 
+    def test_sixteen_devices_are_asked_eight_at_a_time(self):
+        """The card asks once: with two questions the first could say no and the second, for the other eight, yes, at every load."""
+        master = {"name": "sorbet", "hostname": "sorbet.home", "role": "master", "phase": "applied", "modules": [], "sites": []}
+        rows = [{"name": "pc-%02d" % i, "groups": ["devices"], "admin": True} for i in range(16)]
+        for restored in (False, True):
+            self.c._followed = None, None
+            if restored:
+                util.write_text(os.path.join(self.c.dir, self.c.WAS_RESTORED), "{}")
+            asked = []
+
+            def seen(n, asked=asked):
+                asked.append(n)
+                return {"name": n, "seen": 5 if n == "pc-12" else 0, "on": ["sorbet"] if n == "pc-12" else []}
+            with mock.patch.object(self.c, "device_rows", lambda: rows), mock.patch.object(self.c, "device_seen", seen):
+                first, *then = [self.of(master) for _ in range(4)]
+            self.assertIn("First put the phone or PC you hold on the VPN.", first)
+            self.assertIn("is not on the VPN now" if restored else "has not connected yet", first)
+            for body in then:
+                self.assertNotIn("First put the phone or PC you hold on the VPN.", body)
+            self.assertEqual(asked, ["pc-%02d" % i for i in range(13)])
+
 
 class SecondFactorRowTest(unittest.TestCase):
     def test_it_leads_to_the_setting(self):

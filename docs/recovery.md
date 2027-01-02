@@ -4,11 +4,13 @@ Something is lost: an app's data, a machine, a phone, a whole site. For each cas
 
 ## Before anything happens
 
-Open **Recovery plan** on the control page. It tells you whether you could bring everything back today, and what is missing. You need three things:
+Open **Recovery plan** on the control page. It tells you whether you could bring everything back today, and what is missing. You need:
 
 - your **recovery key**, on paper or in a password manager that runs on none of your machines
 - a **network backup** away from your machines ([Backups](backups.md#the-file-you-keep-yourself)). Check that the offsite copy includes it
 - **backups** of every machine with data, best with a copy at another place
+- with an offsite copy, its **address, user name and password**, kept like the recovery key. If everything at home is lost,
+  the new machine asks you for all three
 
 ## An app's data is wrong or was deleted
 
@@ -93,7 +95,9 @@ Kiwi Server under **Controllers → This controller → Credential reset → Ask
    When asked for a **New network password**, enter at least 12 characters twice. Keep it.
 
 3. Check on Overview whether all your machines are there. Untick the controllers you removed since that network backup, then press **Publish network**.
-4. Press **Set up** on the card *This machine takes the place of …*. Never switch the lost machine on again after that.
+4. Put the phone or PC you hold on the VPN. If it is already on, switch it off and on again. If it is not one of the devices in the network
+   backup, add it under **Devices** first.
+5. Press **Set up** on the card *This machine takes the place of …*. Never switch the lost machine on again after that.
 
 If it was stolen, rotate the keys as for a stolen controller. If the machines say **Newer service secrets**, the network backup is older than
 your last rotation: open **Rotate keys** and rotate the service secrets.

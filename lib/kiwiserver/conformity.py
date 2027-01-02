@@ -180,8 +180,8 @@ def checks(facts, hosts, fleet, pq=None, audit=None, people=False, new=(), proof
     if acc and acc.get("machine") in new:
         acc = None
     add("2fa", "Second factor", "ok" if acc and acc.get("second_factor") else "open",
-        "For the accounts" if acc and acc.get("second_factor") else "Not required" if acc else "No accounts app",
-        [("NIS2", NIS2 % "10"), ("DSGVO", "Art. 32"), (CRC, "Nr. 10")], "Require 2FA, in the settings of Accounts: a passkey or TOTP for every login.", "/accounts")
+        "New accounts and the control page" if acc and acc.get("second_factor") else "Not required" if acc else "No accounts app",
+        [("NIS2", NIS2 % "10"), ("DSGVO", "Art. 32"), (CRC, "Nr. 10")], "Require 2FA, in Accounts' settings: for new accounts and the control page.", "/accounts")
     add("people", "Logins by person", ("ok" if acc and acc.get("second_factor") else "partly") if people else "open",
         "Admins by their account" if people else "The control page has one password",
          [("NIS2", NIS2 % "10"), ("GoBD", "Rz. 111"), (CRC, "Nr. 9")],

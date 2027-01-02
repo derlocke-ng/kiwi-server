@@ -570,6 +570,21 @@ def settle(change, state, hosts, accounts, ssh=None, run=None, reach=None, now=N
     return dict(status(kept, found), unknown=unknown)
 
 
+# the container whose running an app's script asks for first (modules/*/*people*.j2), without k[nm]-; the others are called like the app
+CONTAINERS = {"cloud": "nextcloud-aio-nextcloud", "immich": "immich-db"}
+_UP = re.compile(r"^container=(?:k[nm]-)?([^|]+)\|running\|Up (\d+|About a|Less than a) (second|minute)s?(?: \(healthy\))?\|", re.M)
+
+
+def started(text, app):
+    """How many seconds ago this app's container started, (at most, at least), as its machine's report says it: "Up 47 seconds (healthy)", and from a
+    minute on "Up 3 minutes". None: it is off, not ready yet, up for an hour or longer, or the report does not say."""
+    for name, n, unit in _UP.findall(text):
+        if name == CONTAINERS.get(app, app):
+            n, one = int(n) if n.isdigit() else int(n.startswith("About")), 60 if unit == "minute" else 1
+            return (n + 1) * one, n * one
+    return None
+
+
 def status(kept, found=None):
     """For the page, the app and the command line: `waiting` [{machine, app, title, why, since}], the apps that do not have it
     yet; `open` [{name, id, machine, app, title, what: links|byhand|shared|none, n}], what a person has to look at; `again` [{name,

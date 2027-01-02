@@ -451,7 +451,7 @@ ks_reload() { # [all]   — when a unit or quadlet was written or removed since 
         fi
     fi
     (( KS_RELOAD_DUE )) || return 0
-    systemctl daemon-reload
+    systemctl daemon-reload || return 1
     KS_RELOAD_DUE=0
     mkdir -p "${mark%/*}" 2>/dev/null && : > "$mark" || true
 }
@@ -1052,10 +1052,10 @@ ks_firewall_open() { # PORT/PROTO...
     fi
 }
 
-ks_stack_subnets() { # the stack's networks, as their quadlets name them: one subnet per line
+ks_stack_subnets() { # [own]: the container networks as their quadlets name them, one subnet per line; own: only those a person made
     local q
     for q in "${KS_QUADLET_DIR:-/etc/containers/systemd}"/*.network; do
-        [[ -f $q ]] && sed -n 's/^Subnet=//p' "$q"
+        [[ -f $q ]] && { [[ ${1:-} != own ]] || ! grep -qsF '# kiwi-server stack' "$q"; } && sed -n 's/^Subnet=//p' "$q"
     done
     return 0
 }
@@ -1184,19 +1184,21 @@ ks_lan_nft() { # the nftables ruleset on stdout: replaces the table kiwi_lan in 
         '    fib saddr type local accept' \
         "${rules[@]}" '  }'
     # Direct routes to a bridge bypass both input and the host's published ports. Keep the first matching group.
-    if (( limited )) && [[ ${KS_STACK_RUNTIME:-} == podman ]]; then
+    # (only to a person's own networks: to the stack's nobody goes directly, whatever the group: kiwi_inner)
+    local subnets own=()
+    if (( limited )) && [[ ${KS_STACK_RUNTIME:-} == podman ]]; then mapfile -t own < <(ks_stack_subnets own | grep '^[0-9.]*/' || true); fi
+    if (( ${#own[@]} )); then
         printf '%s\n' '  chain groups {' "${forward[@]}" '  }'
         printf '%s\n' '  chain routed {' '    type filter hook forward priority -10; policy accept;'
         # VPN and linked networks can enter through a stack bridge with their original source address.
         # Exempt all stack sources before testing any destination, including across bridges.
         printf '%s\n' '    iifname "podman*" accept' '    iifname "knet*" accept' '    iifname "kiwi-mesh-*" accept' \
             '    ct direction reply accept'
-        local subnets
         mapfile -t subnets < <(ks_stack_subnets)
         for subnet in "${subnets[@]}" ${KS_STACK_MESH_SUBNET:-}; do
             [[ $subnet != *.*/* ]] || echo "    ip saddr $subnet accept"
         done
-        for subnet in "${subnets[@]}"; do
+        for subnet in "${own[@]}"; do
             [[ $subnet == *.*/* ]] || continue
             # (a test of the bit: a connection to a published port has more of them set)
             printf '    ct state new ct status and dnat == 0 ip daddr %s jump groups\n' "$subnet"
@@ -1206,9 +1208,29 @@ ks_lan_nft() { # the nftables ruleset on stdout: replaces the table kiwi_lan in 
     echo '}'
 }
 
-ks_lan_loaded() { # NFT: the sum of the table kiwi_lan as the kernel has it now, without its counters; 1: it has none
+ks_nft_loaded() { # NFT TABLE: the sum of the table as the kernel has it now, without its counters; 1: it has none
     local t
-    t=$("$1" -s list table inet kiwi_lan 2>/dev/null) && [[ -n $t ]] && sha256sum <<<"$t"
+    t=$("$1" -s list table inet "$2" 2>/dev/null) && [[ -n $t ]] && sha256sum <<<"$t"
+}
+ks_nft_keep() { # NFT TABLE FILE NAME: FILE.new becomes FILE and the kernel's TABLE. KS_NFT_KEPT: loaded, same, refused (as before) or unwritten (FILE is as before)
+    local nft=$1 table=$2 f=$3 sum
+    # As they are, and the kernel has them as they were loaded: left alone. Until 0.9.86 every apply wrote the file and
+    # replaced the table, changed or not. That the table is there says too little: emptied, or with a rule taken out
+    # by hand, it would stay so (the review of this change). FILE.loaded is the sum of the table right after its load
+    if cmp -s "$f.new" "$f" && sum=$(ks_nft_loaded "$nft" "$table") && [[ $sum == "$(cat "$f.loaded" 2>/dev/null)" ]]; then
+        rm -f "$f.new"; KS_NFT_KEPT=same; return 0
+    fi
+    # (on the disk first: with a full one the kernel would have rules that the next start does not)
+    if ! ks_sync "$f.new"; then rm -f "$f.new"; KS_NFT_KEPT=unwritten; return 0; fi
+    if ! "$nft" -c -f "$f.new" || ! "$nft" -f "$f.new"; then
+        rm -f "$f.new"
+        ks_warn "nft rejected the $4. The previous rules are unchanged."
+        KS_NFT_KEPT=refused; return 0
+    fi
+    rm -f "$f.loaded"                # (a run cut off between the file and its load leaves none: the next one loads)
+    if ! ks_replace "$f.new" "$f"; then rm -f "$f.new"; KS_NFT_KEPT=unwritten; return 0; fi
+    if sum=$(ks_nft_loaded "$nft" "$table"); then printf '%s\n' "$sum" > "$f.loaded" || rm -f "$f.loaded" || true; fi
+    KS_NFT_KEPT=loaded
 }
 ks_firewall_lan() { # the table kiwi_lan, kept across reboots by kiwi-lan.service; none: gone
     local f=${KS_LAN_FILE:-/etc/kiwi-server/lan.nft} nft
@@ -1225,29 +1247,17 @@ ks_firewall_lan() { # the table kiwi_lan, kept across reboots by kiwi-lan.servic
     [[ -n $nft ]] || { ks_warn "no nft here: the groups of the home network are not kept on this machine"; return 0; }
     install -d -m 0755 "$(dirname "$f")"
     ks_lan_nft > "$f.new"
-    # As they are, and the kernel has them as they were loaded: left alone. Until 0.9.86 every apply wrote the file and
-    # replaced the table, changed or not. That the table is there says too little: emptied, or with a rule taken out
-    # by hand, it would stay so (the review of this change). $f.loaded is the sum of the table right after its load
-    local sum
-    if cmp -s "$f.new" "$f" && sum=$(ks_lan_loaded "$nft") && [[ $sum == "$(cat "$f.loaded" 2>/dev/null)" ]]; then
-        rm -f "$f.new"
-    else
-        # (on the disk first: with a full one the kernel would have rules that the next start does not)
-        if ! ks_sync "$f.new"; then rm -f "$f.new"; ks_die "The LAN rules could not be written to $f. The previous rules are unchanged."; fi
-        if ! "$nft" -c -f "$f.new" || ! "$nft" -f "$f.new"; then
-            rm -f "$f.new"
-            ks_warn "nft rejected the LAN rules. The previous rules are unchanged."
-            return 0
-        fi
-        rm -f "$f.loaded"                # (a run cut off between the file and its load leaves none: the next one loads)
-        ks_replace "$f.new" "$f"
-        if sum=$(ks_lan_loaded "$nft"); then printf '%s\n' "$sum" > "$f.loaded"; fi
-        ks_say "the groups of the home network: ${#KS_STACK_LAN_RULES[@]} kept on this machine (nftables kiwi_lan)"
-    fi
+    ks_nft_keep "$nft" kiwi_lan "$f" "LAN rules"
+    case $KS_NFT_KEPT in
+        unwritten) ks_die "The LAN rules could not be written to $f. The next start of the machine would not have them." ;;
+        refused) return 0 ;;
+        loaded) ks_say "the groups of the home network: ${#KS_STACK_LAN_RULES[@]} kept on this machine (nftables kiwi_lan)" ;;
+    esac
     ks_unit kiwi-lan.service <<UNIT
 [Unit]
 Description=kiwi-server: what the groups of the home network may open here
 DefaultDependencies=no
+After=nftables.service
 Before=network-pre.target
 Wants=network-pre.target
 
@@ -1260,6 +1270,172 @@ ExecStart=$nft -f $f
 WantedBy=multi-user.target
 UNIT
     ks_enable kiwi-lan.service 2>/dev/null || true
+}
+
+# The stack's network is for the machine's own containers. From outside the machine a container is reached at the ports the stack
+# publishes (their DNAT marks the connection) and it gets the answers to what it asked; nothing else goes to its address, and nothing
+# comes in from outside with such an address as its source, or for 127.0.0.1. Only the stack's own subnets are looked at: not another container
+# network's, nor what else the machine forwards (a gateway's LAN, the VPN, virtual machines). A drop counts whatever the chains of
+# podman, docker, firewalld or ufw accept.
+ks_inner_look() { # the stack's networks as their files name them: "name NAME", "net SUBNET" and "own INTERFACE" lines. 1: a file could not be read
+    local q stem dir=${KS_STACK_DIR:-} rt=${KS_STACK_RUNTIME:-}
+    for q in "${KS_QUADLET_DIR:-/etc/containers/systemd}"/*.network; do
+        [[ -f $q ]] && grep -qsF '# kiwi-server stack' "$q" || continue       # (a person's own network is not the stack's)
+        stem=${q##*/}
+        awk -F= -v name="systemd-${stem%.network}" '$1 == "NetworkName" {name = $2} $1 == "Subnet" {print "net " $2}
+            $1 == "InterfaceName" {print "own " $2} END {print "name " name}' "$q" || return 1
+    done
+    if [[ -f $KS_STACK_ENV ]]; then dir=${dir:-$(ks_env_read STACK_DIR)} rt=${rt:-$(ks_env_read STACK_RUNTIME)}; fi
+    [[ $rt != podman && -n $dir && -f $dir/docker-compose.yml ]] || return 0
+    # (a network without a name for its bridge: docker calls it br- and 12 digits of an id that is new each time the network is made)
+    awk -v project="$(ks_compose_project "$dir")" '
+        function ends(  i) {
+            if (key != "" && !other) {
+                print "name " (name != "" ? name : project "_" key)
+                if (!named) for (i = 1; i <= 16; i++) print "own br-" substr("0123456789abcdef", i, 1) "*"
+            }
+            key = name = ""; other = named = 0
+        }
+        /^[^ #]/ {ends(); on = /^networks:/; next}
+        !on {next}
+        {gsub(/["\047]/, ""); sub(/ +#.*$/, ""); sub(/^ +- +/, "      "); what = $0; sub(/^[^:]*: */, "", what)}
+        /^  [^ #]/ {ends(); key = $1; sub(/:$/, "", key)}
+        /^    name:/ {name = what}
+        /^    external: *true/ {other = 1}      # (somebody else made it)
+        $1 == "subnet:" {print "net " what}
+        $1 == "com.docker.network.bridge.name:" {print "own " what; named = 1}
+        END {ends()}' "$dir/docker-compose.yml"
+}
+ks_inner_runs() { # RUNTIME NAME...: "bridge INTERFACE" for each bridge network there is, a person's own too, and "net SUBNET" for the subnets of those
+    # called NAME. 1: the runtime did not answer
+    local rt=$1 format='{{.Name}} {{or .NetworkInterface "-"}}{{range .Subnets}} {{.Subnet}}{{end}}' all out name bridge nets net
+    shift
+    [[ $rt == podman || $rt == docker ]] || return 0
+    [[ $rt == podman ]] || format='{{.Name}} {{with index .Options "com.docker.network.bridge.name"}}{{.}}{{else}}br-{{slice .ID 0 12}}{{end}}{{range .IPAM.Config}} {{.Subnet}}{{end}}'
+    all=$("$rt" network ls -q --filter driver=bridge 2>/dev/null) || return 1
+    [[ -n $all ]] || return 0
+    mapfile -t all <<<"$all"
+    out=$("$rt" network inspect --format "$format" "${all[@]}" 2>/dev/null) || return 1
+    while read -r name bridge nets; do
+        [[ $bridge == - ]] || echo "bridge $bridge"
+        [[ " $* " == *" $name "* ]] || continue
+        for net in $nets; do echo "net $net"; done
+    done <<<"$out"
+}
+ks_inner_beside() { # the other runtime, when it has networks of a person's own
+    if [[ ${KS_STACK_RUNTIME:-} == podman ]]; then if systemctl is-active -q docker.service 2>/dev/null; then echo docker; fi
+    elif [[ ${KS_STACK_RUNTIME:-} == docker ]] && command -v podman >/dev/null && compgen -G "${KS_PODMAN_NETWORKS:-/etc/containers/networks}/*.json" >/dev/null; then echo podman; fi
+}
+ks_inner_had() { # the same lines from the rules that are installed
+    sed -n -e 's/^    ip6* daddr \([^ ]*\) jump stack$/net \1/p' -e 's/^    iifname "\([^"]*\)" accept$/bridge \1/p' "$1" 2>/dev/null || true
+}
+ks_inner_containers() { # INTERFACE: are only containers on this bridge? One with a card of the machine or a virtual machine on it is a LAN's
+    local port
+    for port in "${KS_SYS_NET:-/sys/class/net}/$1/brif"/*; do
+        [[ ! -e $port || ${port##*/} == veth* ]] || return 1
+    done
+}
+ks_inner_nft() { # "net SUBNET", "own INTERFACE" and "bridge INTERFACE" lines on stdin (the last counts with nothing but containers on it)
+    # -> the nftables ruleset: replaces the table kiwi_inner in one transaction
+    local kind what nets=() own=('podman*' 'cni-podman*' docker0 'knet-*')
+    while read -r kind what; do
+        case $kind in
+            net) if [[ $what =~ ^[0-9.]+/[0-9]+$ ]]; then nets+=("ip|$what")
+                 elif [[ $what =~ ^[0-9a-fA-F:]+:[0-9a-fA-F:.]*/[0-9]+$ ]]; then nets+=("ip6|$what")
+                 else ks_warn "The subnet $what of the stack's network is invalid. It was skipped."; fi ;;
+            own|bridge) case $what in podman*|cni-podman*|docker0|knet-*) continue ;; esac
+                [[ $what =~ ^([a-zA-Z0-9_.-]+|br-[0-9a-f]\*)$ && " ${own[*]} " != *" $what "* ]] || continue
+                if [[ $kind == own || $what == *'*' ]] || ks_inner_containers "$what"; then own+=("$what"); fi ;;
+        esac
+    done < <(LC_ALL=C sort -u)
+    (( ${#nets[@]} )) || return 0
+    # (what the machine sends to itself comes by lo, from its own address on a bridge too)
+    printf '%s\n' 'table inet kiwi_inner' 'delete table inet kiwi_inner' 'table inet kiwi_inner {' '  chain claimed {' '    iifname "lo" return'
+    printf '    iifname "%s" return\n' "${own[@]}"
+    # What is for the machine itself from a card whose subnet has that address is no forgery: the machine's LAN can have the subnet of a stack
+    # that does not run (multicast: IPv6 asks for an address that way). Only then: a forged packet that is passed on before the bridge is there
+    # would be remembered as a container's question
+    printf '%s\n' '    fib daddr type { local, broadcast, multicast } fib saddr . iif oif exists return' '    counter drop' '  }' \
+        '  chain claims {' '    type filter hook prerouting priority raw; policy accept;'
+    for what in "${nets[@]}"; do echo "    ${what%|*} saddr ${what#*|} jump claimed"; done
+    # (a port published at 127.0.0.1 only is the machine's own: the runtime's DNAT would take a packet from outside there as well.
+    # Before that DNAT; for ::1 the kernel does it)
+    printf '%s\n' '  }' '  chain loopback {' '    type filter hook prerouting priority raw; policy accept;' '    iifname != "lo" ip daddr 127.0.0.0/8 counter drop'
+    printf '%s\n' '  }' '  chain stack {'
+    printf '    iifname "%s" accept\n' "${own[@]}"
+    # (nobody outside has an address of the machine; over IPv4 the kernel refuses it)
+    printf '%s\n' '    fib saddr type local counter drop' '    ct direction reply accept' '    ct status and dnat != 0 accept' '    counter drop' '  }' \
+        '  chain routed {' '    type filter hook forward priority -10; policy accept;'
+    for what in "${nets[@]}"; do echo "    ${what%|*} daddr ${what#*|} jump stack"; done
+    printf '%s\n' '  }' '}'
+}
+# The table kiwi_inner, kept across reboots by kiwi-inner.service; no network of the stack: gone. Before the stack starts it takes what the
+# files say, what runs, and what the installed table has: a change can wait for the update window on the old network, and a runtime can
+# fail to answer. `settled`, once the networks are made: what only the old table had goes, unless a change still waits.
+# Nothing in here ends an apply or keeps the stack from its start.
+ks_firewall_inner() { # [settled]
+    local f=${KS_INNER_FILE:-/etc/kiwi-server/inner.nft} unit=${KS_SYSTEMD_DIR:-/etc/systemd/system}/kiwi-inner.service nft look runs rt names=() had=1 gone=0
+    [[ -z ${KS_INNER_FAILED:-} ]] || return 0           # (said already, by this apply)
+    if [[ ${1:-} == settled && ! -s $KS_PENDING && ! -e $(ks_pending_whole) ]]; then had=0; fi       # (docker's note can be empty)
+    if ! look=$(trap - ERR; ks_inner_look); then had=1; ks_warn "The files of the stack's network could not be read."
+    elif [[ -z $look ]]; then gone=1; fi
+    mapfile -t names < <(sed -n 's/^name //p' <<<"$look" | sort -u)
+    for rt in "${KS_STACK_RUNTIME:-}" $(ks_inner_beside); do
+        if runs=$(trap - ERR; ks_inner_runs "$rt" "${names[@]}"); then look+=$'\n'$runs
+        else
+            had=1
+            [[ ${1:-} != settled ]] || ks_warn "$rt did not say which networks it has: the rules of the stack's network keep what they had. The next apply asks again."
+        fi
+        names=()
+    done
+    nft=$(command -v nft || true)
+    if (( gone )) || [[ $look != *"net "* && $had == 0 ]]; then
+        if (( gone )) && [[ -f $f ]]; then
+            [[ -z $nft ]] || "$nft" delete table inet kiwi_inner 2>/dev/null || true
+            ks_disable --now kiwi-inner.service
+            rm -f "$f" "$f.loaded" "$unit"
+            KS_RELOAD_DUE=1
+        fi
+        return 0
+    fi
+    (( ! had )) || look+=$'\n'$(ks_inner_had "$f")
+    look=$(ks_inner_nft <<<"$look") || true
+    [[ -n $look ]] || return 0
+    if [[ -z $nft && ${1:-} != settled ]] && (( ! ${KS_STACK_ONLY:-0} )) && ks_is_debian; then (ks_apt nftables) || true; nft=$(command -v nft || true); fi
+    if [[ -z $nft ]]; then
+        ks_warn "no nft on this machine: the stack's network is not closed to the machine's LAN. Install nftables. The next apply tries again"
+        KS_INNER_FAILED=1; return 0
+    fi
+    if install -d -m 0755 "$(dirname "$f")" && printf '%s\n' "$look" > "$f.new"; then ks_nft_keep "$nft" kiwi_inner "$f" "rules of the stack's network"
+    else rm -f "$f.new"; KS_NFT_KEPT=unwritten; fi
+    case $KS_NFT_KEPT in
+        unwritten) ks_warn "The rules of the stack's network could not be written to $f. The next apply tries again."; KS_INNER_FAILED=1; return 0 ;;
+        refused) ks_warn "The stack's network is not closed to the machine's LAN as it should be. The next apply tries again."; KS_INNER_FAILED=1; return 0 ;;
+        loaded) ks_say "the stack's network: closed to the machine's LAN, except for the published ports (nftables kiwi_inner)" ;;
+    esac
+    # Debian's own nftables.service empties every table when it restarts or reloads: this one comes after it each time
+    if ! ks_write "$unit" 0644 <<UNIT || ! ks_reload || ! ks_enable --now kiwi-inner.service; then
+[Unit]
+Description=kiwi-server: the stack's network is closed to the machine's LAN
+DefaultDependencies=no
+After=nftables.service
+PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$nft -f $f
+ExecReload=$nft -f $f
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+        ks_warn "kiwi-inner.service could not be set up: the next start of the machine has no rules for the stack's network. The next apply tries again."
+        KS_INNER_FAILED=1
+    fi
 }
 
 ks_vlan_name() { # PARENT ID   — the tagged interface's name: eth0.20, or vlan20 where that is too long
@@ -1490,6 +1666,7 @@ ks_firewall_ra() { # the table kiwi_ra, kept across reboots by kiwi-ra.service; 
 [Unit]
 Description=kiwi-server: whose router advertisements this machine takes
 DefaultDependencies=no
+After=nftables.service
 Before=network-pre.target
 Wants=network-pre.target
 
@@ -5690,7 +5867,7 @@ ks_stack_apply() {
     ks_took "the user and the container runtime"
     ks_app_tools; ks_took ks_app_tools
     for step in ks_stack_host_prep ks_stack_hosts ks_local_cache ks_stack_unpack ks_stack_install_cli ks_cache_near \
-                ks_firewall_trust_stack ks_firewall_trust_mesh ks_firewall_lan ks_firewall_ra ks_vlans ks_time_service ks_time_sync_at_boot ks_time_servers; do
+                ks_firewall_trust_stack ks_firewall_trust_mesh ks_firewall_inner ks_firewall_lan ks_firewall_ra ks_vlans ks_time_service ks_time_sync_at_boot ks_time_servers; do
         "$step"; ks_took "$step"
     done
     ks_reload all; ks_took "systemctl daemon-reload"
@@ -5739,6 +5916,7 @@ ks_stack_apply() {
         # the first apply, a stopped stack or a recreated network: everything from the start
         ks_apply_whole
     fi
+    ks_firewall_inner settled
     ks_took "up, and the restarts of what changed"
     if [[ $KS_STACK_RUNTIME == docker ]]; then ks_resolved_restore; fi
     ks_say "checking that every container is running, and healthy where it has a check"
@@ -5925,6 +6103,7 @@ ks_stack_parts() {
     ks_say "only the stack changed: its names and files, and what changed restarts"
     ks_stack_hosts
     ks_stack_unpack
+    ks_firewall_inner
     ks_reload all
     ks_stack_firewall
     ks_stack_units_before
@@ -5961,6 +6140,7 @@ ks_stack_parts() {
     if (( restarted )); then
         ks_apply_whole
     fi
+    ks_firewall_inner settled
     if [[ $KS_STACK_RUNTIME == docker ]]; then ks_resolved_restore; fi
     ks_say "checking that every container is running, and healthy where it has a check"
     if (( restarted )); then ks_stack_verify all; else ks_stack_verify "${touched[@]}"; fi
@@ -6159,6 +6339,7 @@ ks_role_locked() {
         ks_base
         ks_role_apply
         if [[ ${KS_STACK:-0} == 0 && -s $KS_STATE_DIR/ufw-id ]]; then KS_STACK_RUNTIME=none ks_firewall_open; fi
+        if [[ ${KS_STACK:-0} == 0 && -f ${KS_INNER_FILE:-/etc/kiwi-server/inner.nft} ]]; then ks_firewall_inner; ks_reload; fi
         ks_post_script
     fi
     trap - ERR

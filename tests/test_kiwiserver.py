@@ -3361,14 +3361,17 @@ class TestNetboot(Base):
                 out = self.disk_probe(netboot.HOLDER_PROBE, lsblk)
                 self.assertEqual(netboot.holder_said(out), said, out)
                 self.assertEqual(netboot.swap_said(out), "ok", out)
+            out = self.disk_probe(netboot.HOLDER_PROBE, "/dev/vda4 part\n/dev/vda disk\n", cmdline="coreos.liveiso=fedora-coreos-45 quiet")
+            self.assertEqual(netboot.holder_said(out), "ram", out)         # a live system: nothing of it rests on a disk
 
-    def disk_probe(self, script, root_lsblk, swaps="Filename\tType\tSize\tUsed\tPriority\n", files=None, blkid=""):
+    def disk_probe(self, script, root_lsblk, swaps="Filename\tType\tSize\tUsed\tPriority\n", files=None, blkid="", cmdline="root=/dev/vda4"):
         """`script` (atrest.HOLDS and what reads it) on a machine whose /var/lib is on /dev/mapper/root, its devices as
         `root_lsblk` lists them (NAME TYPE, from it down), its /proc/swaps `swaps`; `files`: swap file -> the device it
-        is on. findmnt, lsblk, clevis and blkid stood in for. Its output."""
+        is on; `cmdline`: how its kernel was started. findmnt, lsblk, clevis and blkid stood in for. Its output."""
         d = os.path.join(self.tmp, "probe")
         os.makedirs(d, exist_ok=True)
         write(os.path.join(d, "swaps"), swaps)
+        write(os.path.join(d, "cmdline"), cmdline + "\n")       # (not this computer's own: it can be a live system itself)
         write(os.path.join(d, "root"), root_lsblk)
         cases = "".join('    *"--target %s") echo %s ;;\n' % (f, dev) for f, dev in (files or {}).items())
         write(os.path.join(d, "findmnt"), '#!/bin/sh\ncase "$*" in\n    *FSTYPE*) echo xfs ;;\n%s    *) echo "/dev/mapper/root[/ostree]" ;;\nesac\n' % cases)
@@ -3380,8 +3383,8 @@ class TestNetboot(Base):
         write(os.path.join(d, "blkid"), "#!/bin/sh\n%s\n" % ("echo %s" % blkid if blkid else "exit 2"))
         for x in ("findmnt", "lsblk", "clevis", "blkid"):
             os.chmod(os.path.join(d, x), 0o755)
-        r = subprocess.run(["sh", "-c", script.replace("/proc/swaps", os.path.join(d, "swaps"))], capture_output=True, text=True,
-                           env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]))
+        script = script.replace("/proc/swaps", os.path.join(d, "swaps")).replace("/proc/cmdline", os.path.join(d, "cmdline"))
+        r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]))
         return r.stdout + r.stderr
 
     def test_a_netboot_node_swaps_only_to_zram_or_an_encrypted_disk(self):
@@ -4993,6 +4996,26 @@ class TestRouter(Base):
         with contextlib.redirect_stderr(err):
             self.assertEqual(cli.main(["openwrt", f.path, "--via", "d"]), 1)   # d has no static LAN address
         self.assertIn("has no static IP address", err.getvalue())
+
+    def test_a_static_route_goes_to_a_node_with_the_gateway_app_only(self):
+        """No other node takes its LAN into the VPN: the command stops before it writes anything and says what to do. An
+        address is taken as it is, with one line when it is such a node's."""
+        net = {"dhcp": False, "gateway": "192.168.1.1"}
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "gate": {"role": "master", "target": "debian", "master": self.master()},
+            "m1": {"role": "node-gw", "network": dict(net, address="192.168.1.5/24"), "node-gw": self.node_gw()},
+            "plain": {"role": "node", "network": dict(net, address="192.168.1.6/24"), "node": {"modules": ["mesh", "vault"]}}}})
+        from io import StringIO
+        for via, rc, said in (("m1", 0, ""), ("192.168.1.5", 0, ""), ("192.168.1.77", 0, ""),
+                              ("192.168.1.6", 0, "warning: 192.168.1.6 is plain, which has no app Gateway: it does not take its LAN into the VPN until that app is on\n"),
+                              ("plain", 1, "Turn on Gateway on plain, apply it, then run this command again")):
+            out, err = StringIO(), StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(cli.main(["openwrt", f.path, "--via", via]), rc, via)
+            self.assertEqual("kiwi_route.gateway=" in out.getvalue(), rc == 0, via)
+            self.assertEqual(out.getvalue() == "", rc == 1, via)
+            self.assertIn(said, err.getvalue())
+            self.assertEqual(err.getvalue().count("Gateway"), 1 if said and rc == 0 else 2 * rc, via)
 
     def test_a_router_counts_as_done_only_when_its_script_ran(self):
         """Add a machine, A router (2 Dec 2026, the lab): the password comes first on stdin, a run without
@@ -20679,6 +20702,7 @@ class TestControl(StoreBase):
             self.assertEqual([a for a in made if a[0][-2:-1] != ["ring"]], [])
             self.assertEqual(c.rotation_tick(), [])
             self.assertTrue(c.publish_restored("admin"))
+            self.assertTrue(c.was_restored())           # (the card of Set up goes by it)
         self.assertIsNone(c.restored())
         self.assertIn("the restored network reaches the machines now", json.dumps(c.audit_tail(3)))
         # a network backup once a day by itself (the copy it came from is from 1700000000 at the latest: due now)
@@ -23802,6 +23826,13 @@ class TestWeb(WebBase):
         with mock.patch.object(cli, "device_public_key", lambda f, n, m=None: "pub+key/="), \
                 mock.patch.object(cli.remote, "reach", lambda h: "admin@" + h.name):
             self.assertEqual(cli.device_seen(fleet, "annas-phone", run=run), {"sorbet": 1796000000, "crumble": None})
+            # on it now: by the master's own clock, whatever this computer's says
+            for said, now in ((b"1796000000 1796000180\n", {"sorbet"}), (b"1796000000 1796000181\n", set()), (b"1796000000\n", set()),
+                              (b"0 100\n", set()), (b"", set()), (b"1796000002 1796000000\n", {"sorbet"}),
+                              (b"1796000500 1796000000\n", set())):           # (from its future: the clock was set back)
+                on = set()
+                cli.device_seen(fleet, "annas-phone", run=lambda tgt, script, timeout=None, out=said: out, on=on)
+                self.assertEqual(on, {"sorbet", "crumble"} if now else set(), said)
         self.assertIn("latest-handshakes", asked[0][1])
         self.assertIn("-v k=pub+key/= ", asked[0][1])                # its public key only
         self.assertNotIn("dump", asked[0][1])                         # never the keys of the others

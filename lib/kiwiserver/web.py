@@ -567,6 +567,7 @@ STEP = """{% macro step(m, tok) %}{% set actions = system(m.target).actions %}<d
 <span class="muted">{{ kind(m.role, m.standby_of) }}</span></div>
 {% if m.media and m.media_deletion %}<p>{{ m.media_deletion }}</p>{% endif %}
 {% if m.phase == "build" and m.media_wrong %}<p>{{ without_media(m) }}</p>{% endif %}
+{# asked once: each question is for the next eight devices #}{% set reach = page_reach() if m.phase == "install" and m.here and not m.moving and not (m.lost and unpublished()) else none %}
 {% if m.moving %}{% set mv = moving_words(m) %}<p{% if mv[2] %} class="bad"{% endif %}><strong>{{ mv[0] }}</strong></p><p>{{ mv[1] }}</p>
 {% if mv[2] %}<form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="apply"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">Try again</button></form>{% endif %}
@@ -599,8 +600,8 @@ and installs it there by itself. <strong>{{ m.ram_boot or "Everything on that se
 <form method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="build"><input type="hidden" name="host" value="{{ m.name }}">
 <button class="primary">{{ actions.BUILD }}</button></form>
 {% elif m.phase == "install" and m.here and m.lost and unpublished() %}<p><strong>This machine can take the place of {{ m.name }}.</strong></p><p>{{ look_first }}</p>
-{% elif m.phase == "install" and m.here and not page_reach().ok %}{% set to = m.control_url %}
-<p><strong>First put the phone or PC you hold on the VPN.</strong></p>{% for line in reach_words(page_reach(), to).split("\\n") %}<p>{{ line }}</p>{% endfor %}
+{% elif m.phase == "install" and m.here and not reach.ok %}{% set to = m.control_url %}
+<p><strong>First put the phone or PC you hold on the VPN.</strong></p>{% for line in reach_words(reach, to).split("\\n") %}<p>{{ line }}</p>{% endfor %}
 <div class="actions"><a class="btn primary" href="/devices">Devices</a>
 <form class="inline" method="post" action="/run" onsubmit="return confirm({{ (reach_ask % to) | tojson | forceescape }})">{{ tok }}<input type="hidden" name="action" value="setup"><input type="hidden" name="only" value="1">
 <input type="hidden" name="host" value="{{ m.name }}"><button>Set up anyway</button></form></div>
@@ -943,7 +944,7 @@ After 24 hours it sets a new network password and recovery key. A second admin c
 {% elif bad %}<div class="banner bad">{{ bad|length }} of {{ machines|length }} machines {{ "is" if bad|length == 1 else "are" }} critical or unreachable</div>
 {% elif silent %}<div class="banner bad">{{ silent|length }} {{ "service is" if silent|length == 1 else "services are" }} unreachable</div>
 {% elif warn %}<div class="banner warn">Everything runs. {{ warn|length }} {{ "machine has a warning" if warn|length == 1 else "machines have warnings" }}.</div>
-{% elif machines|selectattr("state", "in", ["restarting", "off"])|list %}<div class="banner ok">Nothing is wrong. {{ machines|selectattr("state", "in", ["restarting", "off"])|list|length }} restarting or switched off.</div>
+{% elif machines|selectattr("state", "in", ["restarting", "starting", "off"])|list %}<div class="banner ok">Nothing is wrong. {{ machines|selectattr("state", "in", ["restarting", "starting", "off"])|list|length }} restarting or switched off.</div>
 {% else %}<div class="banner ok">{{ "All " ~ machines|length ~ " machines are OK" if machines|length != 1 else "The machine is OK" }}</div>{% endif %}
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 {% for line in link_notices %}<div class="list"><div class="row"><span class="rt">Reset link</span><span class="ra muted">{{ line.text }}</span></div></div>{% endfor %}
@@ -1207,7 +1208,7 @@ is named first.</span></p>
 <input type="hidden" name="action" value="remove"><input type="hidden" name="host" value="{{ m.name }}">
 <button>Remove {{ m.name }}</button></form>
 <p><a href="/hosts/{{ m.name }}/remove#erase">Remove and erase…</a></p></div></details>
-{% endmacro %}{% macro overview_extras() %}{% if m.state in ["asleep", "restarting", "off"] %}<div class="list"><div class="row"><span class="dot"></span><span class="rt">{{ {"restarting": "Restarting. ", "off": "Switched off. "}.get(m.state, "") }}{{ (m.notes or ["Suspended"])[0] | capitalize }}.</span>
+{% endmacro %}{% macro overview_extras() %}{% if m.state in ["asleep", "restarting", "starting", "off"] %}<div class="list"><div class="row"><span class="dot"></span><span class="rt">{{ {"restarting": "Restarting. ", "starting": "Starting. ", "off": "Switched off. "}.get(m.state, "") }}{{ (m.notes or ["Suspended"])[0] | capitalize }}.</span>
 {% if (m.wake.can if m.wake else m.wol) %}<form class="ra" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="wake">
 <input type="hidden" name="host" value="{{ m.name }}"><button>Power on</button></form>{% endif %}</div></div>{% endif %}
 {% if m.phase == "applied" and m.output and "resolve" in m.output %}<div class="card"><p><span class="dot bad"></span>Its name
@@ -1240,7 +1241,7 @@ control node remembers that address.</span></p>
 <b>{{ age(m.facts.uptime) }}</b><span class="cap">since its last boot</span></div>{% endif %}
 {% for b in m.bars %}<div class="stat"><span class="lbl">{{ b.label }}</span><b class="{{ b.level }}">{{ b.pct }}<small> %</small></b>
 <span class="cap">{{ b.more }}</span></div>{% endfor %}</div>{% endif %}
-{% if m.state in ["asleep", "restarting", "off"] %}<div class="list"><div class="row"><span class="dot"></span><span class="rt">{{ {"restarting": "Restarting. ", "off": "Switched off. "}.get(m.state, "") }}{{ (m.notes or ["Suspended"])[0] | capitalize }}.</span>
+{% if m.state in ["asleep", "restarting", "starting", "off"] %}<div class="list"><div class="row"><span class="dot"></span><span class="rt">{{ {"restarting": "Restarting. ", "starting": "Starting. ", "off": "Switched off. "}.get(m.state, "") }}{{ (m.notes or ["Suspended"])[0] | capitalize }}.</span>
 {% if (m.wake.can if m.wake else m.wol) %}<form class="ra" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="wake">
 <input type="hidden" name="host" value="{{ m.name }}"><button>Power on</button></form>{% endif %}</div></div>{% endif %}
 {#- its problems as Kiwi Server's: one boxed list, a row each with its dot, what is wrong, what to do, and the buttons right -#}
@@ -3012,7 +3013,7 @@ def wants_json(request):
 # what the page hands ui.machine of a machine's listing, as the app hands it all of `list`'s (a key missing here is a
 # field the page shows empty while the app shows it: At boot on the Overview, 25 Dec 2026)
 LISTED = ("role", "standby_of", "second_of", "going_back", "standby_waits", "hostname", "modules", "phase", "site", "reported", "vpn_ip",
-          "applied", "wol", "wake", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "unlock_sent", "provider", "ai", "offsite", "unbacked", "keep_ready",
+          "applied", "wol", "wake", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "unlock_sent", "unlock_too", "provider", "ai", "offsite", "unbacked", "keep_ready",
           "standby", "address", "at_boot", "join_waiting")
 
 
@@ -3103,7 +3104,7 @@ def make_app(control: Control):
         from . import power as powermod
         said = powermod.words(action, master=m.get("role") == "master", control="control" in (m.get("modules") or []),
                               opens=m.get("opens") or "", ssh=bool(m.get("unlock_ssh")), wake=uimod.wake_of(m),
-                              rented=bool(m.get("provider")), self_unlock=self_unlock, sends=bool(m.get("unlock_sent")))
+                              rented=bool(m.get("provider")), self_unlock=self_unlock, sends=bool(m.get("unlock_sent")), switch=bool(m.get("unlock_too")) and not self_unlock)
         return "%s %s%s? %s" % ("Reboot" if action == "restart" else "Power off", m.get("name") or "it",
                                 " with self-unlock" if self_unlock else "", " ".join(said))
     env.globals.update(power_ask=power_ask, system=systems.get)
@@ -4120,7 +4121,7 @@ def make_app(control: Control):
                         "again": h["name"] in again and h.get("phase") in ("enroll", "build", "install"), "wol": bool(h.get("wol")),
                         "wake": h.get("wake") if isinstance(h.get("wake"), dict) else None,       # (Power on as it last said: wake.able)
                         "opens": h.get("opens") or "", "unlock_ssh": bool(h.get("unlock_ssh")), "luks_kept": bool(h.get("luks_kept")),
-                        "unlock_sent": bool(h.get("unlock_sent")), "at_boot": h.get("at_boot") or "",
+                        "unlock_sent": bool(h.get("unlock_sent")), "unlock_too": bool(h.get("unlock_too")), "at_boot": h.get("at_boot") or "",
                         "luks_disk": bool(h.get("luks_disk")), "luks_waits": bool(h.get("luks_waits")),
                         "over_vpn": bool(h.get("over_vpn")) and h.get("role") != "master", "control_url": h.get("control_url") or "",
                         "locked": bool((s or {}).get("locked")), "stage": (s or {}).get("stage") or "",
@@ -8169,7 +8170,7 @@ def make_app(control: Control):
     @app.post("/run")
     def run(request: Request, action: str = Form(...), host: list[str] = Form([]), csrf: str = Form(""), at: str = Form(""),
             module: str = Form(""), only: str = Form(""), again: str = Form(""), confirmed: str = Form(""), peer_confirmed: str = Form(""),
-            after: str = Form("")):
+            after: str = Form(""), no_unlock: str = Form("", alias="no-unlock")):
         u = posted(request, csrf)
         if not u:
             return login_page()
@@ -8182,6 +8183,8 @@ def make_app(control: Control):
         if action not in ACTIONS:
             return went(request, from_page, error="unknown action")
         at, module = at.strip(), module.strip()         # (once, before the role is asked: " self" is "self" to the job)
+        if no_unlock and action in ("reboot", "wake") and not at:     # (Unlock it too, turned off in its question)
+            at = "no-unlock"
         need_job(request, action, at, module)
         if action == "remove-left" and confirmed != "1":
             return went(request, from_page, error="Confirm the folders on the machine page first.")
@@ -8345,12 +8348,12 @@ def make_app(control: Control):
         hosts = list(dict.fromkeys(str(h) for h in form.getlist("host")))
         if action not in MANY or not hosts:
             return went(request, "/machines", error="Nothing was selected.")
-        need_job(request, action)
+        # (Unlock it too is on unless the question's switch was turned off)
+        at = "no-unlock" if action in ("wake", "reboot") and form.get("no-unlock") else ""
+        need_job(request, action, at)
         if len(hosts) > HOSTS_MOST:
             return went(request, "/machines", error="more than %d machines in one job" % HOSTS_MOST)
         try:
-            # (Power on: Unlock it too is on unless its question's switch was turned off)
-            at = "no-unlock" if action == "wake" and form.get("no-unlock") else ""
             jid = await run_in_threadpool(control.start, action, hosts, user=u, at=at, **({"after": after} if after else {}))
         except KiwiError as e:
             return went(request, "/machines", error=e)
@@ -9293,8 +9296,11 @@ def make_app(control: Control):
 
     def reach_words(reach, to):
         """Why the first machine's set-up waits (Control.page_reach), as its card says it."""
-        why = ("%s may open it, but has not connected yet: switch its VPN on." % " or ".join(reach["waiting"]) if reach["waiting"] else
-               "No device that may open it is on the VPN yet. Add this one under Devices, in the group devices.")
+        why = ("%s may open it, but is not on the VPN now: switch its VPN on, or off and on again. Is it lost? Add the device you hold "
+               "under Devices, in the group %s." % (" or ".join(reach["waiting"]), control.own_group() or "devices")
+               if reach["waiting"] and reach.get("restored") else
+               "%s may open it, but has not connected yet: switch its VPN on." % " or ".join(reach["waiting"]) if reach["waiting"] else
+               "No device that may open it is on the VPN yet. Add this one under Devices, in the group %s." % (control.own_group() or "devices"))
         return "The control page moves to %s when this machine is set up, and opens on the VPN only.\n%s" % (to, why)
 
     def moving_words(m):
@@ -10662,8 +10668,8 @@ def make_app(control: Control):
 
     @app.get("/api/devices/{name}/seen")
     def api_device_seen(request: Request, name: str):
-        """{name, seen, masters}: when a device last shook hands with each master's VPN server (seconds since the
-        epoch; 0: not yet), for the live row "waiting for NAME on the VPN" on the last step of adding it."""
+        """{name, seen, masters, on}: when a device last shook hands with each master's VPN server (seconds since the
+        epoch; 0: not yet) and the masters it is on now, for the live row "waiting for NAME on the VPN" on the last step of adding it."""
         if not bearer(request) and not user(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         got = control.device_seen(name.strip().lower())
@@ -12132,7 +12138,8 @@ def make_app(control: Control):
                            if fields["at"] == "on" else "Restart %s into its own system?" % machine)
                 return {"post": "/run", "fields": fields, "confirm": ask}
             if verb == "run":
-                return run(rest.split(":")[0])
+                asked = uimod.power_on_one(dict((by.get(host) or {}).get("page") or {}, name=host)) if rest.split(":")[0] == "wake" else None
+                return dict(run("wake"), confirm=" ".join(asked[:2]), verb=asked[2], switch=asked[3]) if asked else run(rest.split(":")[0])
             if verb == "unlock-data":
                 return run("unlock", at="data")
             if verb == "backup-get":
@@ -12199,7 +12206,8 @@ def make_app(control: Control):
                        "apply": "Apply %s again? Apps that changed restart for a moment." % host,
                        "update": "Update %s? Its OS and apps to the newest; apps restart for a moment, and it reboots "
                                  "where an update needs it." % host}.get(key)
-                return dict(run(key), confirm=ask) if ask else run(key)
+                # (the switch in Reboot's question, for Kiwi too: turned off, the job goes with at=no-unlock)
+                return dict(run(key), confirm=ask, **({"switch": uimod.UNLOCK_SWITCH} if key == "reboot" and m.get("unlock_too") else {})) if ask else run(key)
             if verb == "boot-key-accept":   # boot-key-accept:SHA256:…:MACHINE, asked first
                 fp = rest.rsplit(":", 1)[0]
                 return {"post": "/run", "fields": {"action": "boot-key-accept", "host": host, "at": fp},

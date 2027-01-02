@@ -1,0 +1,24 @@
+{# Shared by mesh.sh and vpn-ports.sh: the cards behind which other computers are #}
+{% raw %}
+cards() {   # the physical ones, and each VLAN, bond or bridge on one. Not: bridges for VMs and containers only, tunnels
+    local x n i list=()
+    for x in "$sys"/*/device; do if [ -e "$x" ]; then x=${x%/device}; list+=("${x##*/}"); fi; done
+    for (( i = 0; i < ${#list[@]}; i++ )); do
+        for x in "$sys/${list[i]}"/upper_*; do
+            n=${x##*/upper_}
+            [ -e "$x" ] && [[ " ${list[*]} " != *" $n "* ]] || continue
+            case $(cat "$sys/$n/uevent" 2>/dev/null) in *DEVTYPE=vxlan*) ;; *) list+=("$n") ;; esac
+        done
+    done
+    if [ -n "${list[*]}" ]; then printf '%s\n' "${list[@]}" | nameable | LC_ALL=C sort; fi
+}
+nameable() { # the names on stdin that nftables can take, in quotes; the kernel allows nearly every character
+    local n
+    while IFS= read -r n; do
+        case $n in
+            *[\"\\[:cntrl:]]*|*'*') echo "the card $n: nftables cannot take this name. Rename it, or its LAN gets into the VPN" >&2 ;;
+            *) printf '%s\n' "$n" ;;
+        esac
+    done
+}
+{% endraw %}

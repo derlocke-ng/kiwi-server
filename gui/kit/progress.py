@@ -144,6 +144,9 @@ class JobArea(Gtk.Box):
         self._done = 0
         self._hide = None
 
+        self._window = None
+        self._all_ok = True  # every job that ended since the window was hidden
+
         self.kiwi = KiwiProgress()
         self.title = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
         self.title.add_css_class("heading")
@@ -234,6 +237,44 @@ class JobArea(Gtk.Box):
             return False
 
         self._hide = GLib.timeout_add(1800 if ok else 6000, fold)
+        self._all_ok = self._all_ok and ok
+        # later, so that whoever called this can start the next job first
+        GLib.idle_add(self._let_go)
+
+    # ── closing the window while a command runs ───────────────────────────
+    def keep_window(self) -> None:
+        """Closing the window ended the app, and with it the command's output:
+        the command died at the next line it wrote. The window is hidden
+        instead, and closes when the job has ended. Opening the app again
+        brings it back. run() calls this; an app that only calls start() and
+        finish() does it once, when the area is in its window."""
+        window = self.get_root()
+        if self._window is None and isinstance(window, Gtk.Window):
+            self._window = window
+            window.connect("close-request", self._on_close)
+
+    def _on_close(self, window) -> bool:
+        if not self.busy:
+            return False
+        self._all_ok = True
+        window.set_visible(False)
+        return True
+
+    def _let_go(self) -> bool:
+        """The hidden window, once nothing runs any more: gone, or back on
+        the screen when a job has failed."""
+        window = self._window
+        if window is None or self.busy or window.get_visible():
+            return False
+        if self._all_ok:
+            if self._hide is not None:
+                GLib.source_remove(self._hide)
+                self._hide = None
+            self._window = None
+            window.destroy()  # close() does nothing for a hidden one
+        else:
+            window.present()
+        return False
 
     # ── one command as a job ──────────────────────────────────────────────
     def run(self, label: str, argv: list[str], *, steps: int = 0, is_step=None, on_done=None):
@@ -242,6 +283,7 @@ class JobArea(Gtk.Box):
         is called on the main loop. stdin is closed, so a command that needs
         root asks through pkexec's dialog, not in a terminal nobody sees."""
         self.start(label, steps)
+        self.keep_window()
         self.log("\n$ " + " ".join(shlex.quote(a) for a in argv) + "\n")
 
         def line(text: str) -> bool:
@@ -264,13 +306,17 @@ class JobArea(Gtk.Box):
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",  # a file name in another encoding is no reason to stop
                     stdin=subprocess.DEVNULL,
                 )
-                for out in proc.stdout:
-                    GLib.idle_add(line, out)
+                with proc.stdout:
+                    for out in proc.stdout:
+                        GLib.idle_add(line, out)
                 rc = proc.wait()
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 GLib.idle_add(line, f"{exc}\n")
-            GLib.idle_add(done, rc)
+            finally:
+                GLib.idle_add(done, rc)  # whatever happened: the next job has to be able to start
 
         threading.Thread(target=worker, daemon=True).start()

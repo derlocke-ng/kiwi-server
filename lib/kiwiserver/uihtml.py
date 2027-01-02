@@ -86,7 +86,7 @@ def control(b, ctx, cls="adw-btn"):
         return '<a class="%s%s" href="%s"%s>%s</a>' % (cls, style, esc(a["href"]),
                                                      ' download="%s"' % esc(a.get("name") or a["download"]) if a.get("download") else
                                                      ' target="_blank" rel="noopener"' if a["href"].startswith("http") else "", label)
-    return posted(a, asks(None if a.get("confirm") else b.get("ask"), a.get("confirm") or "", b["label"]),
+    return posted(a, asks(None if a.get("confirm") else b.get("ask"), a.get("confirm") or "", b["label"], a.get("switch")),
                   '<button class="%s%s">%s</button>' % (cls, style, label), ctx)
 
 
@@ -123,14 +123,14 @@ def posted(a, ask, button, ctx, cls="adw-f"):
 DESTRUCTIVE = ("Remove", "Revoke", "End link", "Delete", "Skip", "Prune", "Restore", "Reboot", "Power off", "Reinstall")
 
 
-def asks(ask=None, confirm="", label=""):
+def asks(ask=None, confirm="", label="", switch=None):
     """The page's alert dialog for a form or a button (ALERT below): [heading, body, verb, destructive] from the model's
     `ask`, or from a question the page's act says (its first sentence the heading, the button's words the verb). A
-    model's `ask` with a switch ({name, label}, its fourth) adds it as a fifth: the form carries name=1 when it is on."""
-    switch = None
+    model's `ask` with a switch ({name, label}, its fourth) adds it as a fifth: the form carries name=1 when it is on. `switch`: the act's
+    own, as beside its `confirm`; with `off` it stands on, and the form carries name=1 when it is turned off (ui.UNLOCK_SWITCH)."""
     if ask:
         heading, body, verb = (list(ask) + ["", "", ""])[:3]
-        switch = ask[3] if len(ask) > 3 and isinstance(ask[3], dict) else None
+        switch = ask[3] if len(ask) > 3 and isinstance(ask[3], dict) else switch
     elif confirm:
         heading, mark, body = confirm.partition("? ")
         heading += "?" if mark else ""
@@ -140,7 +140,7 @@ def asks(ask=None, confirm="", label=""):
     verb = verb or (label or "OK").rstrip("…")
     said = [heading, body.strip(), verb, verb.split(" ")[0] in DESTRUCTIVE or verb in DESTRUCTIVE]
     if switch:
-        said.append({"name": switch.get("name") or "", "label": switch.get("label") or ""})
+        said.append(dict({"name": switch.get("name") or "", "label": switch.get("label") or ""}, **({"off": True} if switch.get("off") else {})))
     return ' data-ask="%s"' % esc(_js(said))
 
 
@@ -177,7 +177,7 @@ def menu(entries, ctx, title):
             items.append('<a class="%s" role="menuitem" href="%s"%s>%s</a>' % (
                 mi, esc(a["href"]), ' target="_blank" rel="noopener"' if a["href"].startswith("http") else "", inner))
         else:                           # (inside a form of setting rows its form goes after that one: posted())
-            items.append(posted(a, asks(None if a.get("confirm") else e.get("ask"), a.get("confirm") or "", a.get("verb") or e["label"]),
+            items.append(posted(a, asks(None if a.get("confirm") else e.get("ask"), a.get("confirm") or "", a.get("verb") or e["label"], a.get("switch")),
                                 '<button class="%s" role="menuitem">%s</button>' % (mi, inner), ctx, "mf adw-narrow" if e.get("narrow") else "mf"))
     items = ui.no_stray_lines(items, "<hr>")
     if not items:
@@ -471,7 +471,7 @@ def _menu_entries(entries, ctx):
 def _ticked(b, css, more=""):
     """A button for the ticked machines, in sight or in the bar's ⋮: it sends the table's form. What Reboot and Power on
     ask names the ticked machines: TABLE_JS writes it from these words (power.several, ui.power_on_ask)."""
-    words = {"ticked:reboot": [power.ONE, power.EACH, power.WAITS, power.CONTROL],
+    words = {"ticked:reboot": [power.ONE, power.EACH, power.WAITS, power.CONTROL, ui.UNLOCK_TOO],
              "ticked:wake": [ui.POWER_ON_BODY, ui.UNLOCK_TOO, ui.POWER_ON_NONE, ui.POWER_ON_ALREADY]}.get(b["do"])
     inner = esc(b["label"]) if css != "mi" else '<span><b>%s</b><small hidden></small></span>' % esc(b["label"])
     return '<button class="%s" form="mt" name="action" value="%s" title="%s"%s%s%s>%s</button>' % (
@@ -523,7 +523,7 @@ def table(p, ctx):
         for r in g["rows"]:
             a = ctx.act(r["go"], r["name"]) or {}
             tick = ('<input type="checkbox" name="%s" value="%s" aria-label="Tick %s" onclick="mtn()"%s%s%s>' % (
-                "desk" if r.get("desk") else "host", esc(r["name"]), esc(r["name"]), " data-waits" if r.get("waits") else "",
+                "desk" if r.get("desk") else "host", esc(r["name"]), esc(r["name"]), (" data-waits" if r.get("waits") else "") + (" data-too" if r.get("too") else ""),
                 (" data-control" if r.get("control") else "") + (" data-away" if r.get("away") else "") + (" data-wakes" if r.get("wakes") else "")
                 + (' data-why="%s"' % esc(_js(dict(r["why"], go=(ctx.act(r["why"]["go"], "") or {}).get("href") or "" if r["why"]["go"] else ""))) if r.get("why") else ""),
                 "" if r["tick"] and (desks if r.get("desk") else many) else " disabled"))
@@ -1091,10 +1091,10 @@ document.getElementById('mbm').hidden=!m;document.getElementById('mbd').hidden=!
 bar.querySelectorAll('.pop button').forEach(function(b){b.hidden=b.value==first});if(!m)return;
 bar.querySelectorAll('[data-several]').forEach(function(r){var w=JSON.parse(r.dataset.several);
 if(r.value=='reboot'){var p=names(of('data-waits')),b=[w[m>1?1:0].replace('%s',all.join(', '))];if(p.length)b.push(w[2].replace('%s',p.join(', ')));
-if(of('data-control').length)b.push(w[3]);r.dataset.ask=JSON.stringify([m>1?'Reboot '+m+' machines?':'Reboot '+all[0]+'?',b.join(' '),'Reboot',true]);return}
+if(of('data-control').length)b.push(w[3]);r.dataset.ask=JSON.stringify([m>1?'Reboot '+m+' machines?':'Reboot '+all[0]+'?',b.join(' '),'Reboot',true].concat(of('data-too').length?[{name:'no-unlock',label:w[4],off:true}]:[]));return}
 var not=of('').filter(function(x){return !x.hasAttribute('data-wakes')}).map(function(x){var y=x.dataset.why?JSON.parse(x.dataset.why):{line:w[3],go:''};y.name=x.value;return y}),s=r.querySelector('small');
 r.disabled=!wakes.length;if(s){s.hidden=!r.disabled;s.textContent=away&&not.length==1?not[0].line:w[2]}
-r.dataset.ask=JSON.stringify([wakes.length>1?'Power on '+wakes.length+' machines?':'Power on '+wakes[0]+'?',w[0],'Power on',false,{name:'no-unlock',label:w[1],off:true},{names:wakes.join(', '),not:not}])})}
+r.dataset.ask=JSON.stringify([wakes.length>1?'Power on '+wakes.length+' machines?':'Power on '+wakes[0]+'?',w[0],'Power on',false,of('data-wakes').some(function(x){return x.hasAttribute('data-too')})?{name:'no-unlock',label:w[1],off:true}:null,{names:wakes.join(', '),not:not}])})}
 function mtall(b){b.closest('.adw-table').querySelectorAll('input[name=host]:not([disabled]),input[name=desk]').forEach(function(x){x.checked=b.checked});mtn()}
 mtn()</script>"""
 
@@ -1683,7 +1683,7 @@ v.textContent=a[2]||'OK';v.className='adw-btn verb '+(a[3]?'destructive-t':'sugg
 function who(w){l.textContent='';l.hidden=!w;if(!w)return;var add=function(p,tag,text){var e=document.createElement(tag);e.textContent=text;p.appendChild(e);return e};
 add(add(l,'div',''),'b',w.names);w.not.forEach(function(x){var r=add(l,'div','');r.className='warn-t';add(r,'b',x.name);r.appendChild(document.createTextNode(': not woken · '));
 if(x.go)add(r,'a',x.line).href=x.go;else r.appendChild(document.createTextNode(x.line))})}
-function put(f){if(sn&&(so?!on.checked:on.checked)&&f){var h=document.createElement('input');h.type='hidden';h.name=sn;h.value='1';f.appendChild(h)}}
+function put(f){if(!f)return;f.querySelectorAll('input[data-sw]').forEach(function(x){x.remove()});if(sn&&(so?!on.checked:on.checked)){var h=document.createElement('input');h.type='hidden';h.dataset.sw='1';h.name=sn;h.value='1';f.appendChild(h)}}
 d.querySelector('.cancel').onclick=function(){d.close()};v.onclick=function(){var g=go;d.close();if(g)g()};
 d.addEventListener('close',function(){go=null});window.adwAsk=ask;
 document.addEventListener('submit',function(e){var f=e.target;if(!f.dataset||!f.dataset.ask)return;e.preventDefault();var s=e.submitter;

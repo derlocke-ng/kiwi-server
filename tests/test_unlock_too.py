@@ -752,6 +752,47 @@ class TestUnlockToo(t.Base):
             cli.cmd_power(self.parser.parse_args(["power", self.f.path, "pear", "restart", "--yes"]))
         here.assert_not_called()
 
+    def test_the_question_has_the_switch_where_it_changes_something(self):
+        """Unlock it too stood in Power on's question for several machines alone, and a Reboot always unlocked (the app session, 1 Jan 2027)."""
+        self.at_home()
+
+        def asked(*words):
+            return json.loads(self.power(*words, "--porcelain"))
+        one = asked("pear", "restart")
+        self.assertEqual(one["switch"], {"name": "no-unlock", "label": "Unlock it too", "off": True})
+        self.assertEqual(one["what"][-1], "Its disk waits for its LUKS password: Unlock it too sends it.")       # (true with the switch off too)
+        self.assertEqual(asked("pear", "fig", "restart")["switch"], one["switch"])
+        for words in (("pear", "off"), ("pear", "restart", "--no-unlock"), ("pear", "fig", "restart", "--no-unlock"), ("lime", "restart")):
+            self.assertNotIn("switch", asked(*words), words)
+        with mock.patch.object(unlock, "_boot_key_of", return_value=""):         # (nobody can send it: the switch would change nothing)
+            self.assertNotIn("switch", asked("pear", "restart"))
+        for waits in (True, False):             # its Tang servers open it: by themselves, or after a person's word (At boot)
+            with self.subTest(waits=waits), mock.patch.object(unlock, "_way", return_value="by itself"), \
+                    mock.patch.object(cli, "_sends_password", return_value=False), mock.patch.object(unlock, "waits_for_a_person", return_value=waits):
+                got = asked("pear", "restart")
+                self.assertEqual("switch" in got, waits)
+                self.assertEqual(got["what"][-1], "Its disk waits for Unlock disk: Unlock it too does that." if waits else
+                                 "Its disk unlocks by its Tang servers, when enough of them answer.")
+                self.assertEqual("switch" in asked("pear", "fig", "restart"), waits)
+                # (never "back by itself" beside "waits", also in the log of the job with the switch off: the app session, 2 Jan 2027)
+                self.assertEqual("back by itself" in " ".join(got["what"]), not waits)
+                off = " ".join(asked("pear", "restart", "--no-unlock")["what"])
+                self.assertEqual(off, "It is away for a few minutes. Its disk waits for Unlock disk." if waits else
+                                 "It is away for a few minutes, then back by itself. Its disk unlocks by its Tang servers, when enough of them answer.")
+
+    def test_no_switch_where_the_control_node_unlocks_every_start(self):
+        """Turned off it changed nothing there: the control node sent the LUKS password all the same (Gemini's review, 2 Jan 2027)."""
+        for mode, paused, there in (("automatic", False, False), ("on-demand", False, True), ("planned", False, True), ("automatic", True, True)):
+            data = self.network(mode, paused).raw
+            data["hosts"]["lime"]["network"] = {"dhcp": False, "address": "192.168.3.2/24"}
+            self.f = self.fleet(data)
+            pear = self.f.hosts["pear"]
+            with self.subTest(mode=mode, paused=paused), mock.patch.object(unlock, "_boot_key_of", return_value="key"), \
+                    mock.patch.object(unlock, "ways_in", self.ways_in):
+                self.assertEqual((cli._sends_password(pear), unlock.opened_unasked(pear)), (True, not there))
+                self.assertEqual("switch" in json.loads(self.power("pear", "restart", "--porcelain")), there)
+                self.assertEqual(cli._unlocks_too(pear), there)
+
     def test_the_question_for_several_names_only_whom_nobody_unlocks(self):
         self.at_home()
         said = json.loads(self.power("pear", "fig", "restart", "--porcelain"))["what"][0]
@@ -832,6 +873,44 @@ class TestUnlockToo(t.Base):
         with mock.patch.object(cli.wakemod, "power_on", wake):
             cli.cmd_wake(self.parser.parse_args(["wake", self.f.path, "pear"]))
         self.assertEqual(self.sent, [("root@pear-boot", "pear-key")])
+
+    def wake(self, *args):
+        err = io.StringIO()
+        with mock.patch.object(cli.wakemod, "power_on", return_value="on") as one, mock.patch.object(cli.wakemod, "power_on_all", return_value=[]) as many, \
+                contextlib.redirect_stderr(err):
+            cli.cmd_wake(self.parser.parse_args(["wake", self.f.path, *args]))
+        return one.call_count + many.call_count, err.getvalue()
+
+    def test_a_computers_power_on_is_the_control_nodes_job(self):
+        """Kiwi Server woke a machine itself: nobody sent its LUKS password afterwards, and the switch turned off left the control node's own
+        request as it was (Gemini's review, 2 Jan 2027)."""
+        ran = self.at_home()
+        for words, hosts, at in ((["pear"], ["pear"], ""), (["pear", "--no-unlock"], ["pear"], "no-unlock"), (["pear", "fig"], ["pear", "fig"], "")):
+            cli.mark_off(self.f, "pear", True)
+            self.assertEqual(self.wake(*words), (0, ""))
+            self.assertEqual((ran.call_args.args[2:4], ran.call_args.kwargs), (("wake", hosts), {"at": at, "bare": True}))
+            self.assertFalse(cli.fleet_state(self.f).get("off"))
+        # named by its card or by who sends the packet, and the control node's own machine: from here, as before
+        ran.reset_mock()
+        for words in (["pear", "--mac", "02:00:00:00:00:01"], ["pear", "--via", "fig"], ["lime"]):
+            self.assertEqual(self.wake(*words)[0], 1, words)
+        ran.assert_not_called()
+
+    def test_a_computer_powers_on_by_itself_while_the_control_node_is_silent(self):
+        ran = self.at_home(answers=False)
+        done, err = self.wake("pear")
+        ran.assert_not_called()
+        self.assertEqual(done, 1)
+        self.assertIn("pear: powered on from here: the control node does not answer. Use Unlock disk afterwards", err)
+        self.assertNotIn("Use Unlock disk", self.wake("pear", "--no-unlock")[1])
+
+    def test_a_power_on_the_control_node_refuses_is_not_done_here(self):
+        self.at_home(job=False)
+        cli.mark_off(self.f, "pear", True)
+        with mock.patch.object(cli.wakemod, "power_on") as here, self.assertRaises(SystemExit):
+            cli.cmd_wake(self.parser.parse_args(["wake", self.f.path, "pear"]))
+        here.assert_not_called()
+        self.assertIn("pear", cli.fleet_state(self.f)["off"])
 
     def test_several_and_wake_without_the_tick(self):
         for action in ("reboot", "wake"):

@@ -187,9 +187,10 @@ class Machine:
         if self.ostree:
             write(os.path.join(self.tmp, "ostree"), "")
         write(os.path.join(self.tmp, "boot_id"), self.boot + "\n")
+        write(os.path.join(self.tmp, "cmdline"), "root=UUID=0a ro\n")      # (never this computer's: one of ours runs a live system)
         script = script.replace("exec sleep 300", "exec true").replace("flock -w 60 ", "flock -w %d " % self.lock_wait)
         for a, b in (("/boot/kiwi-network-backup", "bootcopy"), ("/run/kiwi-boot-copy.lock", "bootcopy.lock"), ("/run/kiwi-boot-copy-lifted", "bootcopy-lifted"), ("/proc/sys/kernel/random/boot_id", "boot_id"), ("/proc/swaps", "swaps"), ("/run/kiwi-server", "run"), ("/run/ostree-booted", "ostree"), ("/sys/", "sys/"), ("/etc/crypttab", "crypttab"),
-                     ("/etc/kiwi-server/stack.env", "stack.env"), ("/var/lib/kiwi-server/whose", "whose"),
+                     ("/etc/kiwi-server/stack.env", "stack.env"), ("/var/lib/kiwi-server/whose", "whose"), ("/proc/cmdline", "cmdline"),
                      ("/etc/kiwi-server/disks/table", "table"), ("/etc/kiwi-server/disks/devices", "devices")):
             script = script.replace(a, os.path.join(self.tmp, b))
         r = subprocess.run(["sh", "-c", script], input=data, capture_output=True,

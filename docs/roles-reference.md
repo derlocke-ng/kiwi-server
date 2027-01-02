@@ -320,8 +320,9 @@ For strangers who should sign up from the Internet, add the app `accounts-public
 - **No email.** A new account comes with a reset link, a link that sets its password or a
   passkey, good for a day. For a lost password the people who run the network make a new
   reset link. The page says so.
-- **A password alone will do** unless `second_factor: true`: then every account
-  needs a passkey, or a password and a code from an authenticator app.
+- **A password alone will do** unless `second_factor: true`: then every new account
+  needs a passkey, or a password and a code from an authenticator app. An account that
+  has only a password has to add one at the control page's login; the apps still let it in.
 - **XMPP** keeps its own accounts. `ldap: true` makes Kanidm answer LDAP on the
   network of its Compose project, but nothing uses it yet.
 - **Forgejo logs people in with these accounts** (single sign-on) after `kiwi-server accounts

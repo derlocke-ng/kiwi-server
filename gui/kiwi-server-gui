@@ -10686,7 +10686,12 @@ class Window(Adw.ApplicationWindow):
             return "asking the machines…"
         if self.polling and not self.checked:
             return "checking the machines…"
-        return "checked %s" % timed(self.checked, "%H:%M:%S") if self.checked else ""
+        return uimod.checked_at(timed(self.checked, "%H:%M:%S"), self.asks_itself()) if self.checked else ""
+
+    def asks_itself(self):
+        """The network has a control node and it does not answer (nor restart as planned): this computer asks the machines."""
+        return bool(self.node_away and self.doc.path and not self.node_goes()
+                    and os.path.isfile(os.path.join(self.doc.dir, "control", "remote")))
 
     def render_current(self):
         self.update_header()
@@ -12361,7 +12366,7 @@ class Window(Adw.ApplicationWindow):
         wakes, no = self.ticked_wakes()
         if not wakes or not self.ensure_saved():
             return
-        q = uimod.power_on_ask(wakes, no)
+        q = uimod.power_on_ask(wakes, no, any((self.m_rows.get(h) or {}).get("too") for h in wakes))
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         box.append(Gtk.Label(label=q["names"], xalign=0, wrap=True, css_classes=["heading"]))
         dlg = Adw.AlertDialog(heading=q["heading"], body=q["body"], extra_child=box)
@@ -12377,9 +12382,10 @@ class Window(Adw.ApplicationWindow):
             line.append(b)
             box.append(line)
         too = Adw.SwitchRow(title=q["switch"], active=True)
-        rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"], margin_top=6)
-        rows.append(too)
-        box.append(rows)
+        if q["switch"]:
+            rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"], margin_top=6)
+            rows.append(too)
+            box.append(rows)
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", q["verb"])
         dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
@@ -13386,7 +13392,7 @@ class Window(Adw.ApplicationWindow):
                 "asking": self.fleet_info.get("asking") or [], "restored": self.fleet_info.get("restored") if self.doc.path else None,
                 "pcs_waiting": sorted(n for n, r in (self.computer_reports or {}).items() if r.get("waits")) if self.doc.path else [],
                 "pcs_away": sorted(n for n, r in (self.computer_reports or {}).items() if r.get("waits_away")) if self.doc.path else [],
-                "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
+                "node_away": self.asks_itself(), "polling": self.polling, "here": {"on_vpn": self.on_network}, "emergencies": self.emergencies if self.doc.path else [],
                 "silent": self.silent if self.doc.path else [], "device_count": self.device_count(),
                 "reset": self.reset if self.doc.path else None, "unsaved": self.unsaved if self.doc.path else None,
                 "emergency_logins": self.emergency_logins if self.doc.path else None, "joining": self.joining if self.doc.path else None,
@@ -13496,6 +13502,8 @@ class Window(Adw.ApplicationWindow):
                 return lambda: self.spawn(["unlock", path, host, "--self", state], "%s: Self-unlock %s…" % (host, state))
             if not host:                # the whole network (Check names)
                 return lambda: self.spawn([run, path], "%s…" % label)
+            if run == "wake":
+                return lambda: self.power_on(host)
             return lambda: self.spawn([run, path, host], "%s: %s…" % (host, label))
         if verb == "machine":
             key = rest.split(":")[0]
@@ -15218,22 +15226,28 @@ class Window(Adw.ApplicationWindow):
         def work():
             rc, out, err = run_cli(self.cli, ["power", self.doc.path] + names + [act, "--porcelain"] + more)
             try:
-                words = json.loads(out)["what"] if rc == 0 else None
-            except (ValueError, KeyError):
-                words = None
-            GLib.idle_add(ask, words, err)
+                said = json.loads(out) if rc == 0 else {}
+                words, switch = said.get("what"), said.get("switch")
+            except (ValueError, AttributeError):
+                words = switch = None
+            GLib.idle_add(ask, words, err, switch)
 
-        def ask(words, err):
+        def ask(words, err, switch=None):
             if words is None:
                 self.alert("Not possible", (err or "no answer").strip().replace("error: ", ""))
                 return False
-            dlg = Adw.AlertDialog(heading="%s %s?" % (label, what), body=" ".join(words))
+            dlg, too = Adw.AlertDialog(heading="%s %s?" % (label, what), body=" ".join(words)), None
+            if switch:                  # (Unlock it too, as in Power on's question: on unless a person turns it off)
+                too = Adw.SwitchRow(title=switch["label"], active=True)
+                rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+                rows.append(too)
+                dlg.set_extra_child(rows)
             dlg.add_response("cancel", "Cancel")
             dlg.add_response("go", label)
             dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
             dlg.set_close_response("cancel")
             dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
-                ["power", self.doc.path] + names + [act, "--yes"] + more,
+                ["power", self.doc.path] + names + [act, "--yes"] + more + (["--" + switch["name"]] if too and not too.get_active() else []),
                 "%s %s…" % ("Rebooting" if act == "restart" else "Powering off", ", ".join(names))))
             dlg.present(self)
             return False
@@ -15257,11 +15271,31 @@ class Window(Adw.ApplicationWindow):
         b.connect("clicked", go)
         return b
 
+    def power_on(self, name):
+        """Power on for one machine: at once where its disk opens by itself, else asked with the switch Unlock it too (ui.power_on_one)."""
+        asked, args = uimod.power_on_one(self.ui_machine(name)), ["wake", self.doc.path, name]
+        if not asked:
+            return self.spawn(args, "Powering on %s…" % name)
+        heading, body, verb, switch = asked
+        dlg, too = Adw.AlertDialog(heading=heading, body=body), Adw.SwitchRow(title=switch["label"], active=True)
+        rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+        rows.append(too)
+        dlg.set_extra_child(rows)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", verb)
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: r == "go" and self.spawn(
+            args + ([] if too.get_active() else ["--" + switch["name"]]), "Powering on %s…" % name))
+        dlg.present(self)
+
     def wake_group(self, name):
         """A machine on site that is off, with Wake-on-LAN on (network.wol): another of its LAN wakes it."""
         g = Adw.PreferencesGroup(title="Powered off?")
         row = plain_row("Power on", "Another machine of its LAN sends it the Wake-on-LAN signal")
-        row.add_suffix(self.action_button("Power on", ["wake", self.doc.path, name], "Powering on %s…" % name))
+        b = Gtk.Button(label="Power on", valign=Gtk.Align.CENTER, css_classes=["flat"])
+        b.connect("clicked", lambda _b: self.power_on(name))
+        row.add_suffix(b)
         g.add(row)
         return g
 
@@ -16428,6 +16462,8 @@ class Window(Adw.ApplicationWindow):
         if isinstance(unlock, UnlockDialog):
             unlock.looked()
         self.notify_waits()
+        if live and live.get("from") != "control" and any(h.get("soon") for h in live["hosts"]):
+            GLib.timeout_add_seconds(5, self.poll_soon)         # (it starts: seen within seconds, not at the next minute)
         return False
 
     def notify_waits(self):

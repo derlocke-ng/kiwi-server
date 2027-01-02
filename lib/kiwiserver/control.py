@@ -802,6 +802,7 @@ class Control:
         self._roles_lock = threading.RLock()   # roles.json and the note of what has not reached it yet
         self._people_kept = (None, {}, {})    # state file's mark, people's rights and last applies (ended_since)
         self._people_looked = 0               # people_tick: the last look at who may do what in the apps
+        self._app_starts = {}                 # _app_back: {(machine, app): when its container started at the latest}, of the start that had its look
         self._people_again = False
         self.people_work = threading.Lock()
         from . import adminlogin
@@ -4970,6 +4971,20 @@ class Control:
                 step["key"] == "account" and step.get("waits", []) != []       # None means the apps are still unknown.
                 for r in self.offboarding().under_way() for step in r["steps"])):
             self._people_looked = self.clock()
+            self.people_soon()
+
+    def _app_back(self, name, body):
+        """An app that was off when somebody lost their access runs again, so this machine's report says: a look now, not with the next five minutes'
+        (people_tick). One for each start: what a later report says of the same one fits the time kept here."""
+        from . import facts, people
+        now, back = self.clock(), False
+        for w in (self.people_access() or {}).get("waiting") or [] if b"container=" in body else []:
+            ago = people.started(facts.directives(body).decode(errors="replace"), w["app"]) if w["machine"] == name else None
+            # (5: a report is a moment on its way. A look since its start does not count: it may have met the app before it was ready)
+            if ago and now - ago[0] > self._app_starts.get((name, w["app"]), 0) + 5:
+                self._app_starts[name, w["app"]], back = now - ago[1], True
+        if back:
+            self._people_looked = now
             self.people_soon()
 
     def sessions_end(self, name, why="", invites=True):
@@ -12799,6 +12814,12 @@ class Control:
             got = None
         return got if isinstance(got, dict) and got else {"at": None}
 
+    WAS_RESTORED = "restored-at.json"       # the same {at, made} once it is published
+
+    def was_restored(self):
+        """Was this network restored here from a network backup, published since or not? (A mark that cannot be read is one too.)"""
+        return any(os.path.lexists(os.path.join(self.dir, name)) for name in (self.RESTORED, self.WAS_RESTORED))
+
     def restored_who(self):
         """Whose key opens the secret store again: the controllers in the network backup. One that was removed since is among
         them, and nothing here can tell: a person says who (publish_restored)."""
@@ -12817,7 +12838,7 @@ class Control:
         for n in without:
             self.remove(n, user)
         self._restored_counts()
-        os.remove(os.path.join(self.dir, self.RESTORED))
+        os.replace(os.path.join(self.dir, self.RESTORED), os.path.join(self.dir, self.WAS_RESTORED))
         self.audit(user, "the restored network reaches the machines now (published)")
         self._pieces_stamp = None
         self.publish()
@@ -15609,6 +15630,8 @@ class Control:
         self._links_heard(name, body)
         with contextlib.suppress(OSError, ValueError):
             self._note_kept(name, body)
+        with contextlib.suppress(KiwiError, OSError, ValueError, KeyError):
+            self._app_back(name, body)
         before = self._reported_boot(name, sent, now, boot, body)
         if boot and (not last or before != boot):
             self._erase_outlived(name, boot)
@@ -16981,23 +17004,33 @@ class Control:
         """Could a device open this page once it is on the VPN only (the first machine's "Set up" moves it there)?
         {ok, waiting: [names]}: ok when one that may open the admin pages has connected; `waiting`: those that may and
         have not yet. Without one, a person locks themselves out of a network that has no other door (the first-use
-        walk, 15 Dec 2026)."""
+        walk, 15 Dec 2026). In a network restored here (`restored`) only one that is on the VPN now counts, by the master's own
+        clock: the master still knows when the PC that is lost connected, and nobody has that one any more (2 Jan 2027)."""
         info = self.fleet_info() or {}
         admin = info.get("admin_groups")
         hosts = info.get("hosts") or []
         if admin is None or hosts and not any(h.get("role") == "master" for h in hosts):    # (no master: no VPN, it opens in the local network)
             return {"ok": True, "waiting": []}
         may = [r["name"] for r in self.device_rows() if not r["name"].endswith("-join") and r["admin"]]
-        for n in may[:8]:
-            if (self.device_seen(n) or {}).get("seen"):
+        anew = self.was_restored()
+        was, name = getattr(self, "_followed", (None, None))
+        if was == anew and name in may:         # (it has shown that it can: it may sleep while the person reads on)
+            return {"ok": True, "waiting": []}
+        # eight at a time, each question asks the masters; the next time the next eight: one added last may come last in the list
+        first = getattr(self, "_reach_from", 0) % len(may) if may else 0
+        self._reach_from = (first + 8) % len(may) if len(may) > 8 else 0
+        for n in (may[first:] + may[:first])[:8]:
+            got = self.device_seen(n) or {}
+            if got.get("on") if anew else got.get("seen"):
+                self._followed = anew, n        # (one seen before the restore has shown nothing: asked anew after it)
                 return {"ok": True, "waiting": []}
-        return {"ok": False, "waiting": may}
+        return dict({"ok": False, "waiting": may}, **({"restored": True} if anew else {}))
 
     SEEN_FOR = 10       # seconds an answer of `device seen` is kept: a page that waits for a phone asks every 5 s
 
     def device_seen(self, name):
-        """{name, seen, masters}: when a device last shook hands with each master's VPN server (kiwi-server device
-        seen), for the live row on the last step of Add smartphone (backlog 83). None: no such device, or no answer."""
+        """{name, seen, masters, on}: when a device last shook hands with each master's VPN server, and the masters it is on now
+        (kiwi-server device seen), for the live row on the last step of Add smartphone (backlog 83). None: no such device, or no answer."""
         if self.locked() or not HOST.match(name or "") or name not in self.devices():
             return None
         kept = getattr(self, "_seen", {}).get(name)

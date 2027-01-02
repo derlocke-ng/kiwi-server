@@ -2033,12 +2033,14 @@ held() {
     if [[ $STACK_RUNTIME == docker || -s $whole ]]; then
         [[ -z $NOT_NOW ]] || return 1      # compose could start the app whose backup failed
         if [[ -e $whole ]]; then
-            KS_STACK_RUNTIME=$STACK_RUNTIME KS_STACK_DIR=$STACK_DIR ks_restart_whole held && ks_whole_done "$backups" "$(ks_pending_units)"
+            KS_STACK_RUNTIME=$STACK_RUNTIME KS_STACK_DIR=$STACK_DIR ks_restart_whole held && ks_whole_done "$backups" "$(ks_pending_units)" || return
+            inner_settled
             return
         fi
         # As on apply: compose replaces what changed, then only those still running with old files need a restart.
         ks_docker_held || return 1
         rm -f "$backups"
+        inner_settled
         return
     fi
     # an app that sleeps wakes on its new image: while its backup is owed, both notes stay
@@ -2066,9 +2068,14 @@ held() {
         return 1
     fi
     rm -f "$f" "$backups"
+    inner_settled
     host_units restart --no-block      # a part's own script on the machine, which waited with its container
     rm -f /etc/kiwi-server/units-pending
     echo "restarted what was held: $n service(s)"
+}
+inner_settled() { # the networks are as their files say now: the table kiwi_inner too (lib.sh, ks_firewall_inner)
+    # shellcheck disable=SC1090,SC2034
+    ( . "${KIWI_STACK_LIB:-/usr/local/lib/kiwi-stack/lib.sh}" && KS_STACK_RUNTIME=$STACK_RUNTIME KS_STACK_DIR=$STACK_DIR && ks_firewall_inner settled ) || true
 }
 vpn_restart() {
     [[ -n ${STACK_VPN_CONTAINER:-} ]] || return 0
@@ -2625,6 +2632,7 @@ bridge_start() {
     fi
     if ( ks_replace_bridge start ) && KS_BRIDGE_STARTING=1 "$cli" start && ks_bridge_ready "$whole"; then
         ks_whole_done "$(ks_pending_units)"
+        ks_firewall_inner settled
         return
     fi
     ks_warn "The bridge change is still pending. The stack will try IPv4. Check the network and apply again."

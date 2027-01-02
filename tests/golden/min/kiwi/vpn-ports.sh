@@ -226,6 +226,104 @@ if [ "${1:-}" = firewalld ]; then open_ports; exit 0; fi
 # nftables gets its rules through a pipe, never from a file: at boot no disk can be written yet, and under SELinux (Fedora,
 # CoreOS, uCore) nft, started by a unit, may not read a file in /run
 load() { printf '%s\n' "$1" | nft -f -; }
+keep() {    # RULES: what loaded last, for a start without the stack's folder, or with rules that do not load
+    local new=''
+    { mkdir -p "${last%/*}" && new=$(mktemp "$last.XXXXXX") && printf '%s\n' "$1" > "$new" && sync "$new" && mv -f "$new" "$last" && sync "${last%/*}"; } \
+        || { [ -z "$new" ] || rm -f "$new"; echo "the ports open on the VPN: they are in force, and could not be kept as the last good ones" >&2; }
+}
+# One at a time: an apply, the VPN's start and its watch read the cards, load and write $last. The firewalls' own lock (set_ports) is
+# taken after this one is given back. Whoever waits too long goes on without it: no reason to have no rules
+lock=${KIWI_VPN_PORTS_LOCK:-/run/kiwi-mesh}
+if mkdir -p "$lock" 2>/dev/null && { exec 9<"$lock"; } 2>/dev/null; then
+    flock -w "${KIWI_VPN_PORTS_WAIT:-20}" 9 || echo "the ports open on the VPN: another change of them takes long: going on beside it" >&2
+fi
+# Only a gateway node (the gateway app) carries its LAN into the VPN. On every other machine what comes in by a card of its own
+# ends there: it neither goes on into the VPN nor reaches the machine at its VPN address. The machine, its virtual machines and
+# its containers use the VPN as before. The cards are known by name; a physical one that appears later by its missing type.
+# mesh.sh has the list renewed when it changes (`vpn-ports.sh cards`; `cards keep`: those of the last time stay listed)
+sys=${KIWI_MESH_SYS:-/sys/class/net}
+
+cards() {   # the physical ones, and each VLAN, bond or bridge on one. Not: bridges for VMs and containers only, tunnels
+    local x n i list=()
+    for x in "$sys"/*/device; do if [ -e "$x" ]; then x=${x%/device}; list+=("${x##*/}"); fi; done
+    for (( i = 0; i < ${#list[@]}; i++ )); do
+        for x in "$sys/${list[i]}"/upper_*; do
+            n=${x##*/upper_}
+            [ -e "$x" ] && [[ " ${list[*]} " != *" $n "* ]] || continue
+            case $(cat "$sys/$n/uevent" 2>/dev/null) in *DEVTYPE=vxlan*) ;; *) list+=("$n") ;; esac
+        done
+    done
+    if [ -n "${list[*]}" ]; then printf '%s\n' "${list[@]}" | nameable | LC_ALL=C sort; fi
+}
+nameable() { # the names on stdin that nftables can take, in quotes; the kernel allows nearly every character
+    local n
+    while IFS= read -r n; do
+        case $n in
+            *[\"\\[:cntrl:]]*|*'*') echo "the card $n: nftables cannot take this name. Rename it, or its LAN gets into the VPN" >&2 ;;
+            *) printf '%s\n' "$n" ;;
+        esac
+    done
+}
+known() { sed -n 's/^ *elements = {\(.*\)} # cards$/\1/p' "$last" 2>/dev/null | grep -o '"[^"]*"' | tr -d '"' | nameable 2>/dev/null || true; }
+names=$(cards)
+# (at a start not every card is there yet)
+case "${1:-} ${2:-}" in "nft "*|"cards keep") names=$(printf '%s\n' "$names" "$(known)" | LC_ALL=C sort -u) ;; esac
+# ("-" is no card: nftables takes no empty list)
+list="\"-\"$(printf '%s\n' "$names" | sed '/^-\{0,1\}$/d; s/.*/, "&"/' | tr -d '\n')"
+# The machine's VPN address as mesh.sh has it from the masters' configs, and the masters' own: while one of them is away, questions
+# for its DNS server go to the other one (mesh.sh), for the machine, its virtual machines and its containers only
+own() { awk -F '[ \t=,/]+' '/^\[/ {i = $0 == "[Interface]"} {sub(/^[ \t]+/, "")} i && $1 == "Address" {for (n = 2; n <= NF; n++) print $n}' "$1" 2>/dev/null; }
+mesh=${KIWI_MESH_DIR:-${BASH_SOURCE%/*}/mesh}
+at=$(for x in $(own "$mesh/a.conf") $(own "$mesh/b.conf") 10.8.0.1 ''; do
+    if [[ $x =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then echo "$x"; fi; done | LC_ALL=C sort -u | paste -sd ,)
+at=${at:+"ip daddr { $at } jump cards"}
+# (an interface's type: Linux 5.1 and nftables 0.9.1. Without it a new card is closed when it is listed)
+types=''
+if echo 'table inet kiwi_probe { chain c { meta iifkind "none" accept; }; }' | nft -c -f - >/dev/null 2>&1; then types='
+        # every other one has a type (bridge, veth, tun, wireguard), except these
+        iifname "lo" accept
+        iifname "vmnet*" accept
+        iifname "vboxnet*" accept
+        meta iifkind != "none" accept
+        counter drop'; fi
+lan="table inet kiwi_vpn_ports {
+    set cards {
+        type ifname
+        elements = { $list } # cards
+    }
+    chain address {
+        type filter hook prerouting priority -158; policy accept;
+        $at
+    }
+    chain way {
+        type filter hook forward priority -5; policy accept;
+        # (a port that somebody forwards into the VPN on purpose stays one)
+        oifname { \"kiwi-mesh-a\", \"kiwi-mesh-b\", \"kiwi-mesh-site\" } ct status dnat accept
+        oifname { \"kiwi-mesh-a\", \"kiwi-mesh-b\", \"kiwi-mesh-site\" } jump cards
+    }
+    chain cards {
+        ct direction reply accept
+        ct state related accept
+        iifname @cards counter drop$types
+    }
+}"
+lan_in() {  # beside rules that know nothing of the LAN (those of an earlier version that stay, those for SSH only), now and at the next start
+    nft list table inet kiwi_vpn_ports >/dev/null 2>&1 || return 0
+    nft list chain inet kiwi_vpn_ports way >/dev/null 2>&1 || load "$lan" \
+        || { echo "the ports open on the VPN: the rules that keep this machine's LAN out of the VPN do not load: it gets in" >&2; return 1; }
+    [ ! -s "$last" ] || grep -q '^    chain way {$' "$last" || keep "$(cat "$last")
+$lan"
+}
+if [ "${1:-}" = cards ]; then
+    lan_in
+    load "flush set inet kiwi_vpn_ports cards
+add element inet kiwi_vpn_ports cards { $list }"
+    if [ -s "$last" ]; then
+        new=$(LIST=$list awk '/^ *elements = .* # cards$/ {sub(/[{].*/, ""); $0 = $0 "{ " ENVIRON["LIST"] " } # cards"} {print}' "$last")
+        [ "$new" = "$(cat "$last")" ] || keep "$new"
+    fi
+    exit 0
+fi
 # Before the forwarding of a container's published port, as the LAN groups' rules (kiwi_lan): both look at the port that was
 # asked
 rules=$(cat <<'N'
@@ -251,11 +349,13 @@ table inet kiwi_vpn_ports {
 }
 N
 )
+rules+="
+$lan"
 if load "$rules"; then
     if [ "$rules" != "$(cat "$last" 2>/dev/null)" ]; then
-        { mkdir -p "${last%/*}" && printf '%s\n' "$rules" > "$last.new" && sync "$last.new" && mv -f "$last.new" "$last"; } \
-            || echo "the ports open on the VPN: they are in force, and could not be kept as the last good ones" >&2
+        keep "$rules"
     fi
+    { exec 9<&-; } 2>/dev/null || true
     if [ "${1:-}" != nft ]; then open_ports; fi
     exit 0
 fi
@@ -280,4 +380,5 @@ then
 else
     echo "the ports open on the VPN: nftables takes no rules on this machine, nothing is closed" >&2
 fi
+lan_in || true
 exit 1

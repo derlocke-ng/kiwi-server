@@ -70,7 +70,7 @@ from . import addflow, addone, applyask, areas, bootopen, card, careful, facts, 
 
 WORDS = {"ok": "OK", "warn": "Warning", "bad": "Critical", "down": "Unreachable",
          "unknown": "Checking…", "new": "Not installed", "asleep": "Suspended", "restarting": "Restarting",
-         "off": "Switched off"}
+         "starting": "Starting", "off": "Switched off"}
 FRESH = ("enroll", "build", "install", "bare")          # `list --porcelain`'s phases before a first apply
 QUIETABLE = ("vpn-firewall", "disk-plain", "data-disk-plain", "data-disk", "swap-plain", "clock", "memory", "failed-units", "update-missed", "crash-loop",
              "unhealthy", "not-applied", "reboot-waits", "image-waits", "image-failed", "master-away", "master-link", "one-admin-device")
@@ -413,6 +413,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "luks_disk": bool(listed.get("luks_disk")), "luks_waits": bool(listed.get("luks_waits")),    # New LUKS password…
             "opens": listed.get("opens") or "",                   # how its disk opens at boot (cli.disk_opens)
             "unlock_sent": bool(listed.get("unlock_sent")),       # after a person's Reboot the control node sends its LUKS password
+            "unlock_too": bool(listed.get("unlock_too")),         # Reboot asks with the switch Unlock it too (cli._unlocks_too)
             # added with the Debian it runs: waits for its adoption, or for its first apply after it (machtable)
             "adopts": machtable.not_adopted(listed) and phase != "invalid", "adopted": machtable.not_set_up(listed),
             "provider": listed.get("provider") or "",             # its hosting provider (vps.provider): Restart at provider
@@ -1226,7 +1227,7 @@ def summary(net, n):
         # "Nothing is wrong. 1 waiting for unlock.", and "Everything runs" beside a machine whose disk is locked)
         text, level = " · ".join("%d %s" % (by[k], one if by[k] == 1 else many) for k, one, many, _l in machtable.STATES
                                  if k in ("unlock", "warn") and by.get(k)), "warn"
-    elif by.get("ok", 0) == total and not by.get("restarting") and not by.get("off"):
+    elif by.get("ok", 0) == total and not by.get("restarting") and not by.get("starting") and not by.get("off"):
         text, level = "All %d machines are OK" % total if total != 1 else "The machine is OK", "ok"
     else:                           # (nothing wrong, and some not answering for a reason: restarting, suspended, not installed …)
         text, level = "Nothing is wrong. %s." % ", ".join("%d %s" % (x["n"], x["words"]) for x in c["list"]).capitalize(), "ok"
@@ -1279,7 +1280,12 @@ def checked_line(net):
         return "asking the machines…"
     if net.get("polling") and not net.get("checked"):
         return "checking the machines…"
-    return "checked %s" % util.at(net["checked"], "%H:%M:%S") if net.get("checked") else ""
+    return checked_at(util.at(net["checked"], "%H:%M:%S"), net.get("node_away")) if net.get("checked") else ""
+
+
+def checked_at(when, node_away=False):
+    """`node_away`: the network has a control node and it does not answer, so this computer asked the machines itself."""
+    return "checked %s%s" % (when, ", control node does not answer" if node_away else "")
 
 
 # ---- a machine ----
@@ -1813,12 +1819,13 @@ def machine_overview(m, first="", titles=None):
         # that is switched on (514 step 2). Off on demand has no field (on_demand): it stays as it is
         slept = m["state"] == "asleep" and why.get("title") == "Suspended"
         # Power on only where it can wake it, as it last said; else its own row says why and leads to Wake-on-LAN (459)
-        can = wake_of(m)["can"]
+        on = m["state"] == "starting"           # (it runs already: nothing to power on)
+        can = wake_of(m)["can"] and not on
         parts.append(group("", [row(word(m["state"]), why.get("line") or "", info=why.get("info") or "",
                                     go=settings_at(name, "base:Machine") if slept else None,
                                     buttons=[button("Power on", "run:wake:%s" % name, "suggested")] if can else
                                     [button("Wake-on-LAN", settings_at(name, "base:LAN"), "flat")] if slept and not power_on_rows(m) else [])]
-                           + power_on_rows(m)))
+                           + ([] if on else power_on_rows(m))))
     if m["answered"] and not m["ok"] and "resolve" in m["output"]:
         parts.append(group("Address", [row("Its name does not resolve from here", "No other address of it is on record",
                                            info="Applied once over its IP address, Kiwi Server remembers that address.",
@@ -2199,6 +2206,7 @@ def machine_cells(m, net, now, masters):
     return {"name": m["name"], "go": "/hosts/%s" % m["name"], "tick": m["phase"] not in machtable.FRESH, "tags": more,
             # for the question before Reboot: its disk waits for its LUKS password after; the control page goes with it
             "waits": m["x"]["opens"].startswith("by a person") and not m["x"].get("unlock_sent"), "control": "control" in m["modules"],
+            "too": bool(m["x"].get("unlock_too")),          # (and whether it asks with the switch Unlock it too)
             # for the bar's Power on: it does not answer, and whether a packet wakes it, or why not (wake.able)
             "away": away, "wakes": away and bool(wakes["can"]),
             "why": {"line": wakes["line"] or NO_WAKE, "go": settings_at(m["name"], wakes["go"]) if wakes.get("go") else "",
@@ -2246,7 +2254,7 @@ def counts(net):
     t = machtable.table(table_input(net), "", net.get("titles") or {})
     by = {c["key"]: c["n"] for c in t["counts"]}
     # (one that restarts or was switched off on purpose is no "5 of 6": left out while it is)
-    return {"all": t["all"], "total": t["all"] - by.get("restarting", 0) - by.get("off", 0), "by": by, "list": [] if net.get("locked") else t["counts"],
+    return {"all": t["all"], "total": t["all"] - by.get("restarting", 0) - by.get("starting", 0) - by.get("off", 0), "by": by, "list": [] if net.get("locked") else t["counts"],
             "reachable": sum(by.get(k, 0) for k in ("ok", "warn", "bad", "unlock"))}
 
 
@@ -2260,14 +2268,22 @@ def ticked_first(machines, away, wakes):
     return "ticked:desk-update" if not machines else "ticked:wake" if away == machines and wakes else "ticked:apply"
 
 
-def power_on_ask(names, not_woken):
-    """Power on's question for the ticked machines: {heading, body, names, not: [{name, line, go}], switch, verb}."""
+def power_on_ask(names, not_woken, too=True):
+    """Power on's question for the ticked machines: {heading, body, names, not: [{name, line, go}], switch, verb}. `too`: a disk of theirs
+    would wait for a person without the switch Unlock it too; else there is none."""
     return {"heading": "Power on %s?" % (names[0] if len(names) == 1 else "%d machines" % len(names)), "body": POWER_ON_BODY,
-            "names": ", ".join(names), "not": not_woken, "switch": UNLOCK_TOO, "verb": "Power on"}
+            "names": ", ".join(names), "not": not_woken, "switch": UNLOCK_TOO if too else "", "verb": "Power on"}
+
+
+def power_on_one(m):
+    """Power on's question for one machine: [heading, body, verb, switch], or None where it goes at once: its disk opens by itself."""
+    return ["Power on %s?" % m["name"], "Another machine of its LAN wakes it.", "Power on", UNLOCK_SWITCH] if m.get("unlock_too") else None
 
 
 POWER_ON_BODY = "Another machine of their LAN wakes them. It waits until each one answers."
 UNLOCK_TOO = "Unlock it too"
+# the switch in the question of Reboot and Power on, on unless a person turns it off: then the job goes with at=no-unlock
+UNLOCK_SWITCH = {"name": "no-unlock", "label": UNLOCK_TOO, "off": True}
 POWER_ON_NONE = "None of them can be woken"
 POWER_ON_ALREADY = "it is on"
 
@@ -2277,9 +2293,10 @@ def ticked_bar():
     sides draw every button of it (Kiwi Server had a list of its own, without Update and Restart: 22 Dec 2026), one in
     sight (ticked_first) and the others in the ⋮ beside it."""
     return {"hint": "Select several to act on:", "more": "More actions",
-            # (its question names who is woken and who is not and why: power_on_ask)
+            # (its question names who is woken and who is not and why: power_on_ask. `switch`: the question's switch for Kiwi, which draws
+            # the bar from here; `when`: only with a ticked row that has this field)
             "machines": [dict(button("Power on", "ticked:wake", ask=["Power on the ticked machines?", POWER_ON_BODY, "Power on"]),
-                              tip="Another machine of their LAN wakes the ticked machines"),
+                              tip="Another machine of their LAN wakes the ticked machines", switch=dict(UNLOCK_SWITCH, when="too")),
                          dict(button("Check now", "ticked:status"), tip="A status check of the ticked machines"),
                          dict(button("Preview", "ticked:plan"),
                               tip="Shows what Apply would change on the ticked machines. Changes nothing."),
@@ -2293,7 +2310,7 @@ def ticked_bar():
                          # (the page's script puts the ticked machines' names into its question: power.several)
                          dict(button("Reboot", "ticked:reboot", ask=["Reboot the ticked machines?", "One after the other, the next "
                                                                      "when the one before is back.", "Reboot"]),
-                              tip="The ticked machines restart one after the other")],
+                              tip="The ticked machines restart one after the other", switch=dict(UNLOCK_SWITCH, when="too"))],
             "desktops": [dict(button("Update OS", "ticked:desk-update"), tip="The ticked desktops' OS update, now"),
                          dict(button("Restart", "ticked:desk-restart", ask=["Restart the ticked desktops?", "Whoever is logged in has 5 "
                                                                             "minutes to save. Only managed desktops restart.", "Restart"]),
@@ -2918,7 +2935,7 @@ def size_of(part, whole):
 
 
 OFFSITE_LATE = 36 * 3600     # a complete copy older than this is said in the row (not last night's)
-OFFSITE_HOLDS = "All backups and the newest network backups. Login plus recovery key open them; one alone opens nothing."
+OFFSITE_HOLDS = "All backups and the newest network backups. Login plus recovery key open them: keep both outside home."
 
 
 def offsite_row(m, title="Offsite copy", now=None):

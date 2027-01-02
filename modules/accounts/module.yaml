@@ -4,7 +4,7 @@ module:
   name: accounts
   title: Accounts (Kanidm)
   summary: "One login for all your apps"
-  version: 1.10.10
+  version: 1.10.11
   description: "One account for the network's services: Kanidm keeps the people, their passwords and passkeys, and lets Forgejo, Nextcloud and the others log them in (single sign-on, OpenID Connect). People get an account with an invite code or by signing up, as the network's sign-up page says, and set their password with a reset link: no email. At id.<hostname>, on the VPN only: strangers get accounts of the accounts-public app"
   category: security
   node_types: [master, node]
@@ -148,7 +148,7 @@ settings:
   - key: second_factor
     type: bool
     label: Require 2FA
-    help: "On: every account needs a passkey, or a password and a code from an authenticator app. Off: a password alone will do, and people may add a passkey or a code themselves."
+    help: "On: every new account needs a passkey, or a password and a code from an authenticator app. An account that has only a password has to add one at the control page's login; the apps still let it in. Off: a password alone will do, and people may add a passkey or a code themselves."
     default: false
   - key: password_min_length
     type: int

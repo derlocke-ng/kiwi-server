@@ -104,7 +104,8 @@ class Preferences(Adw.PreferencesDialog):
             self.toast(f"Not saved: {exc}")
             return
         error = icon.apply(self.info, self.store, cache=False)
-        threading.Thread(target=icon.refresh_cache, args=(self.info,), daemon=True).start()
+        if not error:
+            threading.Thread(target=icon.refresh_cache, args=(self.info,), daemon=True).start()
         self._show_icon()
         if error:
             self.toast(f"Icon not changed: {error}")

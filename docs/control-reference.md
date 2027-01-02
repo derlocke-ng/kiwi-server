@@ -1308,7 +1308,8 @@ in to Vaultwarden although the account is disabled. Disable the user on Vaultwar
 Accounts shows what is left under **App access**:
 
 - *waiting*: the app has not been told yet, because its machine or the app does not answer, or its
-  script is not there: apply the machine. The control node tries again every five minutes.
+  script is not there: apply the machine. The control node tries again when the app is back, about a minute
+  after its start, and every five minutes.
   The accounts app itself stands there when it could not be asked who is disabled or deleted.
 - *still open*: an app where a person has to end the access, or a user of an app that another
   account signs in as too. Also the share links of a user who was not active in Paperless before.

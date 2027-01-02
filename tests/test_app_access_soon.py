@@ -47,6 +47,48 @@ class Soon(tk.Base):
         self.assertEqual(self.ended(0, [dict(silent, app="cloud")]), 0)
         self.assertEqual(self.ended(0, []), 0)
 
+    def reports(self, *said, waiting=("git",), looked=0.0):
+        """mango's reports, one a minute, each with what its `ps` says of Forgejo's container; how many looks had begun after each."""
+        now, looks = [100000.0], []
+        self.c.clock = lambda: now[0]
+        self.c._people_looked, self.c._app_starts = now[0] - looked, {}
+        self.c.people_access = lambda fresh=False: {"waiting": [{"machine": "mango", "app": a, "title": a, "why": "It does not run", "since": 0} for a in waiting]}
+        self.c.people_soon = mock.Mock()
+        for i, line in enumerate(said):
+            now[0] += 60
+            body = "MACHINE mango\nKIWI-FACTS\nrole_applied=2027-01-02\n%s\n" % line
+            with mock.patch.object(self.c, "_back"):
+                self.assertIsNone(self.c._take_report("mango", int(now[0]), int(now[0]), "boot-1", body.encode()))
+            looks.append(self.c.people_soon.call_count)
+        return looks
+
+    def test_an_app_that_is_back_is_looked_at_with_its_machines_next_report(self):
+        """Somebody disabled while an app was off got in there for up to five and a half minutes after its start (a lab, 2 Jan 2027)."""
+        up = "container=%s|running|Up %s|codeberg.org/forgejo/forgejo:17"
+        git = lambda *said: [up % ("kn-git", x) for x in said]                 # noqa: E731
+        self.assertEqual(self.reports("container=kn-git|exited|Exited (137) 50 seconds ago|x", *git(
+            "5 seconds (starting)", "47 seconds (healthy)", "About a minute (healthy)", "2 minutes (healthy)", "3 minutes (healthy)")), [0, 0, 1, 1, 1, 1])
+        self.assertEqual(self.reports(*git("3 seconds (health: starting)", "About a minute"), looked=30), [0, 1])       # (Docker; a container without a check)
+        # the first report after it is ready says it to the minute: it started 2 s before its first report, 78 s after the last look
+        self.assertEqual(self.reports(*git("2 seconds (starting)", "About a minute (healthy)", "2 minutes (healthy)", "3 minutes (healthy)", "3 minutes (healthy)"), looked=20), [0, 1, 1, 1, 1])
+        self.assertEqual(self.reports(*git("20 seconds (healthy)", "About a minute (healthy)", "9 seconds (healthy)", "About a minute (healthy)")), [1, 1, 2, 2])   # started twice
+        self.assertEqual(self.reports(up % ("nextcloud-aio-nextcloud", "9 seconds (healthy)"), waiting=["cloud"]), [1])
+        self.assertEqual(self.reports(up % ("km-immich-db", "9 seconds (healthy)"), waiting=["immich"]), [1])
+
+    def test_only_such_an_app_is_looked_at(self):
+        up = "container=kn-%s|running|Up %s|x"
+        for why, said, waiting in (
+                ("it is off for days", ["container=kn-git|exited|Exited (0) 3 days ago|x"] * 3, ["git"]),
+                ("the report has no start times", ["container=kn-git|running"] * 3, ["git"]),
+                ("no containers in it", ["swap=0"] * 3, ["git"]),
+                ("it runs for hours, and waits for something else", [up % ("git", "2 hours (healthy)")] * 3, ["git"]),
+                ("unhealthy", [up % ("git", "40 seconds (unhealthy)")] * 3, ["git"]),
+                ("nobody waits for it", [up % ("git", "9 seconds (healthy)")] * 3, []),
+                ("another app is back", [up % ("git-runner", "9 seconds (healthy)"), up % ("paperless", "9 seconds (healthy)")], ["git"])):
+            with self.subTest(why):
+                self.assertEqual(self.reports(*said, waiting=waiting), [0] * len(said))
+        self.assertEqual(self.reports(up % ("git", "9 seconds (healthy)"), waiting=["git"], looked=-60), [0])      # (the last look is younger than its start)
+
 
 if __name__ == "__main__":
     unittest.main()

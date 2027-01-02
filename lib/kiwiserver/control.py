@@ -802,6 +802,7 @@ class Control:
         self._roles_lock = threading.RLock()   # roles.json and the note of what has not reached it yet
         self._people_kept = (None, {}, {})    # state file's mark, people's rights and last applies (ended_since)
         self._people_looked = 0               # people_tick: the last look at who may do what in the apps
+        self._app_starts = {}                 # _app_back: {(machine, app): when its container started at the latest}, of the start that had its look
         self._people_again = False
         self.people_work = threading.Lock()
         from . import adminlogin
@@ -4970,6 +4971,20 @@ class Control:
                 step["key"] == "account" and step.get("waits", []) != []       # None means the apps are still unknown.
                 for r in self.offboarding().under_way() for step in r["steps"])):
             self._people_looked = self.clock()
+            self.people_soon()
+
+    def _app_back(self, name, body):
+        """An app that was off when somebody lost their access runs again, so this machine's report says: a look now, not with the next five minutes'
+        (people_tick). One for each start: what a later report says of the same one fits the time kept here."""
+        from . import facts, people
+        now, back = self.clock(), False
+        for w in (self.people_access() or {}).get("waiting") or [] if b"container=" in body else []:
+            ago = people.started(facts.directives(body).decode(errors="replace"), w["app"]) if w["machine"] == name else None
+            # (5: a report is a moment on its way)
+            if ago and now - ago[1] > self._people_looked and now - ago[0] > self._app_starts.get((name, w["app"]), 0) + 5:
+                self._app_starts[name, w["app"]], back = now - ago[1], True
+        if back:
+            self._people_looked = now
             self.people_soon()
 
     def sessions_end(self, name, why="", invites=True):
@@ -15609,6 +15624,8 @@ class Control:
         self._links_heard(name, body)
         with contextlib.suppress(OSError, ValueError):
             self._note_kept(name, body)
+        with contextlib.suppress(KiwiError, OSError, ValueError, KeyError):
+            self._app_back(name, body)
         before = self._reported_boot(name, sent, now, boot, body)
         if boot and (not last or before != boot):
             self._erase_outlived(name, boot)

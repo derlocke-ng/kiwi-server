@@ -555,7 +555,8 @@ def cable():
         check(got["rc"] != 0 and "has not reported yet" in got["said"] and "is unlocked" not in got["said"], "Unlock disk ends after %s s and says that no report came" % got["took"], got)
     finally:
         on("%s domif-setlink %s %s up" % (V, PC, MAC[system]))
-    opens("with the cable back it answers")
+    # (Fedora's e1000e driver does not hear of the made-up cable: its NetworkManager asked four times in vain and asks again after five minutes)
+    opens("with the cable back it answers", 420)
     becomes("on")
 
 

@@ -83,6 +83,7 @@ LIMIT = 64 * 1024
 # 76: says which Clevis policies its disk is bound to, so that the network takes an old Tang key out only once a new one opens the disk;
 # its boot system brings the network for its Tang servers; a slot of its own for away from home
 # 77: asks the required Tang servers before writing a replacement binding to the disk
+# 78: a Fedora PC has its own network again after its boot system brought it up
 # 79: Boot SSH on the wired home network, with a trial image before updating the remaining kernels
 # 80: a managed desktop can give up network logins after checking local access
 # 81: an OS image whose boot system starts the network itself keeps no kernel arguments for it

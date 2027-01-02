@@ -257,9 +257,8 @@ Tick machines (the checkbox in a site's heading ticks the whole site) and a bar 
 with one button: *Power on* where all of them are away and one can be woken, else *Apply*. The ⋮ beside it has the others:
 *Check now*, *Preview*, *Apply*, *Update*, *Reboot* and *Power on*. For desktops only: *Update OS*, with *Restart* and *Apply profile* in the ⋮.
 
-*Power on* asks first: which machines are woken, which are not and why, and *Unlock it too*. The switch is
-on; turned off, the disk waits for *Unlock disk* or its LUKS password. *Reboot* asks with the same switch where a disk would wait without it. *Power on*
-wakes the machines at once, and its
+*Power on* asks first: which machines are woken, and which are not and why. *Power on* and *Reboot* ask with the switch *Unlock it too* where a
+disk would wait without it. It is on; turned off, the disk waits for *Unlock disk* or its LUKS password. *Power on* wakes the machines at once, and its
 job has a row for each: *is on*, *waits for unlock* with *Unlock disk*, *not woken* with the reason, or why it did not come up.
 
 *Reboot* goes to the next machine when the one before is back, its containers have started and its services answer;

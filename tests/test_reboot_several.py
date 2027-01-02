@@ -666,7 +666,9 @@ class TestThePage(unittest.TestCase):
         self.assertEqual(button["label"], "Reboot")
         # (Kiwi draws the bar from the model: its switch with the name of the rows' field it needs)
         self.assertEqual({b["do"]: b["switch"] for b in table["bar"]["machines"] if b.get("switch")},
-                         {"ticked:wake": ui.UNLOCK_SWITCH, "ticked:reboot": dict(ui.UNLOCK_SWITCH, when="too")})
+                         dict.fromkeys(("ticked:wake", "ticked:reboot"), dict(ui.UNLOCK_SWITCH, when="too")))
+        # (and the app's own question for several: no switch that would change nothing)
+        self.assertEqual([ui.power_on_ask(["fig"], [], too)["switch"] for too in (True, False)], ["Unlock it too", ""])
         self.assertEqual((rows["papaya"]["too"], rows["lychee"]["too"]), (False, False))
 
         class Ctx:

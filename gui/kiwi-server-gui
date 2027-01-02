@@ -12366,7 +12366,7 @@ class Window(Adw.ApplicationWindow):
         wakes, no = self.ticked_wakes()
         if not wakes or not self.ensure_saved():
             return
-        q = uimod.power_on_ask(wakes, no)
+        q = uimod.power_on_ask(wakes, no, any((self.m_rows.get(h) or {}).get("too") for h in wakes))
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         box.append(Gtk.Label(label=q["names"], xalign=0, wrap=True, css_classes=["heading"]))
         dlg = Adw.AlertDialog(heading=q["heading"], body=q["body"], extra_child=box)
@@ -12382,9 +12382,10 @@ class Window(Adw.ApplicationWindow):
             line.append(b)
             box.append(line)
         too = Adw.SwitchRow(title=q["switch"], active=True)
-        rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"], margin_top=6)
-        rows.append(too)
-        box.append(rows)
+        if q["switch"]:
+            rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"], margin_top=6)
+            rows.append(too)
+            box.append(rows)
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", q["verb"])
         dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)

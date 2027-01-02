@@ -11027,8 +11027,9 @@ def cmd_status(args):
             here = place is not None or ((asleepmod.now_asleep(h) or h.cfg.get("on_demand"))
                                          and h.name in relaymod.participants(fleet) and any(dials_from(h)))
             on_its_way = coming(remembered, h.name) if place is None else None
-            if on_its_way and (unlock.boot_key_unknown(h) or h.name in relaymod.participants(fleet) and dials_from(h)[0]):
-                on_its_way = None       # (another boot key or an address nobody knows: a person looks at it, also in these minutes)
+            stranger = unlock.boot_key_unknown(h) if on_its_way else None
+            if on_its_way and (stranger or h.name in relaymod.participants(fleet) and dials_from(h)[0]):
+                on_its_way, here = None, True       # (another boot key or an address nobody knows: a person looks at it, also in these minutes)
             if on_its_way:                                 # unlocked or restarted from here a moment ago
                 word = "%s %s" % (on_its_way["why"], util.at(on_its_way["at"]))
                 state = "starting" if on_its_way["why"] == "unlocked" else "restarting"
@@ -11045,7 +11046,7 @@ def cmd_status(args):
                         "problems": [], "notes": ["off: on demand"], "facts": {},
                         "details": [{"title": "Off", "line": "Runs on demand", "info": ""}]}
             at = unlock.place_text(place) if place else None
-            stranger = None if at else unlock.boot_key_unknown(h)
+            stranger = None if at else stranger or unlock.boot_key_unknown(h)
             # (one that waits through a master too: its key may be used elsewhere at the same time)
             new, let = dials_from(h) if (place[2] if at else not stranger) and h.name in relaymod.participants(fleet) else ([], [])
             shown = e                   # a problem is read in the apps: their buttons; the terminal's lines: commands
@@ -16618,8 +16619,9 @@ def wake_at_control(fleet, hosts, at=""):
         return False
     if not controlsync.run_api(fleet.dir, os.path.basename(fleet.path), "wake", names, None, at=at, bare=True):
         sys.exit(1)
-    for n in names:             # (Power off from this computer marked it here)
-        mark_off(fleet, n, False)
+    with contextlib.suppress(KiwiError, OSError):       # (Power off from this computer marked them here; they are on, whatever this disk says)
+        for n in names:
+            mark_off(fleet, n, False)
     return True
 
 
@@ -16887,7 +16889,7 @@ def cmd_power(args):
     host = hosts[0]
     if host.role in roles:
         rolesmod.resolve_settings(roles[host.role], host, ms)       # its modules: the control page, say
-    too = args.porcelain and args.action == "restart" and not args.ssh and not self_on and not getattr(args, "no_unlock", False) and _unlocks_too(host)
+    too = args.porcelain and args.action == "restart" and not self_on and not getattr(args, "no_unlock", False) and _unlocks_too(host)
     words = powermod.what(host, roles, args.action, self_on, unlocking=_unlocking(args, host), sends=_sent_later(args, fleet, host), switch=too,
                            skip=getattr(args, "no_unlock", False) and unlock._way(host) == "by itself" and unlock.waits_for_a_person(host))
     if args.porcelain:

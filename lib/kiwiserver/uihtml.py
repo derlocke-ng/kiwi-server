@@ -1094,7 +1094,7 @@ if(r.value=='reboot'){var p=names(of('data-waits')),b=[w[m>1?1:0].replace('%s',a
 if(of('data-control').length)b.push(w[3]);r.dataset.ask=JSON.stringify([m>1?'Reboot '+m+' machines?':'Reboot '+all[0]+'?',b.join(' '),'Reboot',true].concat(of('data-too').length?[{name:'no-unlock',label:w[4],off:true}]:[]));return}
 var not=of('').filter(function(x){return !x.hasAttribute('data-wakes')}).map(function(x){var y=x.dataset.why?JSON.parse(x.dataset.why):{line:w[3],go:''};y.name=x.value;return y}),s=r.querySelector('small');
 r.disabled=!wakes.length;if(s){s.hidden=!r.disabled;s.textContent=away&&not.length==1?not[0].line:w[2]}
-r.dataset.ask=JSON.stringify([wakes.length>1?'Power on '+wakes.length+' machines?':'Power on '+wakes[0]+'?',w[0],'Power on',false,{name:'no-unlock',label:w[1],off:true},{names:wakes.join(', '),not:not}])})}
+r.dataset.ask=JSON.stringify([wakes.length>1?'Power on '+wakes.length+' machines?':'Power on '+wakes[0]+'?',w[0],'Power on',false,of('data-wakes').some(function(x){return x.hasAttribute('data-too')})?{name:'no-unlock',label:w[1],off:true}:null,{names:wakes.join(', '),not:not}])})}
 function mtall(b){b.closest('.adw-table').querySelectorAll('input[name=host]:not([disabled]),input[name=desk]').forEach(function(x){x.checked=b.checked});mtn()}
 mtn()</script>"""
 
@@ -1683,7 +1683,7 @@ v.textContent=a[2]||'OK';v.className='adw-btn verb '+(a[3]?'destructive-t':'sugg
 function who(w){l.textContent='';l.hidden=!w;if(!w)return;var add=function(p,tag,text){var e=document.createElement(tag);e.textContent=text;p.appendChild(e);return e};
 add(add(l,'div',''),'b',w.names);w.not.forEach(function(x){var r=add(l,'div','');r.className='warn-t';add(r,'b',x.name);r.appendChild(document.createTextNode(': not woken · '));
 if(x.go)add(r,'a',x.line).href=x.go;else r.appendChild(document.createTextNode(x.line))})}
-function put(f){if(!sn||!f)return;f.querySelectorAll('input[type=hidden][name="'+sn+'"]').forEach(function(x){x.remove()});if(so?!on.checked:on.checked){var h=document.createElement('input');h.type='hidden';h.name=sn;h.value='1';f.appendChild(h)}}
+function put(f){if(!f)return;f.querySelectorAll('input[data-sw]').forEach(function(x){x.remove()});if(sn&&(so?!on.checked:on.checked)){var h=document.createElement('input');h.type='hidden';h.dataset.sw='1';h.name=sn;h.value='1';f.appendChild(h)}}
 d.querySelector('.cancel').onclick=function(){d.close()};v.onclick=function(){var g=go;d.close();if(g)g()};
 d.addEventListener('close',function(){go=null});window.adwAsk=ask;
 document.addEventListener('submit',function(e){var f=e.target;if(!f.dataset||!f.dataset.ask)return;e.preventDefault();var s=e.submitter;

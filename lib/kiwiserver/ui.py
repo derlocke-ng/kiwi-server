@@ -2268,10 +2268,11 @@ def ticked_first(machines, away, wakes):
     return "ticked:desk-update" if not machines else "ticked:wake" if away == machines and wakes else "ticked:apply"
 
 
-def power_on_ask(names, not_woken):
-    """Power on's question for the ticked machines: {heading, body, names, not: [{name, line, go}], switch, verb}."""
+def power_on_ask(names, not_woken, too=True):
+    """Power on's question for the ticked machines: {heading, body, names, not: [{name, line, go}], switch, verb}. `too`: a disk of theirs
+    would wait for a person without the switch Unlock it too; else there is none."""
     return {"heading": "Power on %s?" % (names[0] if len(names) == 1 else "%d machines" % len(names)), "body": POWER_ON_BODY,
-            "names": ", ".join(names), "not": not_woken, "switch": UNLOCK_TOO, "verb": "Power on"}
+            "names": ", ".join(names), "not": not_woken, "switch": UNLOCK_TOO if too else "", "verb": "Power on"}
 
 
 def power_on_one(m):
@@ -2295,7 +2296,7 @@ def ticked_bar():
             # (its question names who is woken and who is not and why: power_on_ask. `switch`: the question's switch for Kiwi, which draws
             # the bar from here; `when`: only with a ticked row that has this field)
             "machines": [dict(button("Power on", "ticked:wake", ask=["Power on the ticked machines?", POWER_ON_BODY, "Power on"]),
-                              tip="Another machine of their LAN wakes the ticked machines", switch=UNLOCK_SWITCH),
+                              tip="Another machine of their LAN wakes the ticked machines", switch=dict(UNLOCK_SWITCH, when="too")),
                          dict(button("Check now", "ticked:status"), tip="A status check of the ticked machines"),
                          dict(button("Preview", "ticked:plan"),
                               tip="Shows what Apply would change on the ticked machines. Changes nothing."),

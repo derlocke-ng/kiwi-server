@@ -72,11 +72,13 @@ class Starting(unittest.TestCase):
 
     def test_a_boot_key_or_an_address_nobody_knows_is_said_at_once(self):
         """These minutes hid that another machine answers there, or that its disk dials from elsewhere (Gemini's review, 2 Jan 2027)."""
-        cli.mark_coming(self.fleet, "plum", "restarted")
-        with mock.patch.object(cli.unlock, "boot_key_unknown", lambda h: "192.0.2.6" if h.name == "plum" else None):
-            row = self.rows()["plum"]
-        self.assertNotIn(row["state"], ("starting", "restarting"))
-        self.assertIn("with a boot key not on record", json.dumps(row["problems"]))
+        for n in ("desk", "plum"):          # (one that runs on demand too: it is not off)
+            cli.mark_coming(self.fleet, n, "restarted")
+        with mock.patch.object(cli.unlock, "boot_key_unknown", lambda h: "192.0.2.6"):
+            rows = self.rows()
+        for n in ("desk", "plum"):
+            self.assertNotIn(rows[n]["state"], ("starting", "restarting", "asleep"))
+            self.assertIn("with a boot key not on record", json.dumps(rows[n]["problems"]))
         asks = [{"machine": "plum", "site": "", "copied": False, "address": "198.51.100.7"}]
         with mock.patch.object(bootrelay, "participants", return_value=["plum"]), mock.patch.object(bootrelay, "carriers", return_value=[]), \
                 mock.patch.object(bootrelay, "ask_dials", return_value={"asks": asks, "allowed": [], "silent": []}):

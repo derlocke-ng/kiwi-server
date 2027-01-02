@@ -12,7 +12,7 @@ import urllib.request
 from unittest import mock
 
 from test_kiwiserver import StoreBase, _have_web, have, serve_app
-from kiwiserver import control as controlmod, store as storemod
+from kiwiserver import cli, control as controlmod, controlsync, store as storemod, util
 
 AGE = have("age") and have("age-keygen")
 
@@ -39,6 +39,32 @@ class TestJoinWaits(StoreBase):
     def invite(self, name="pixel"):
         return self.c.new_invite("https://control.test", "admin", {"as": name}).split("#join=", 1)[1]
 
+    def test_compare_before_allow(self):
+        name = self.c.join(self.invite(), "", self.key(), "10.9.1.5", "kiwi-app")
+        fp = self.c.waiting_fingerprint(name)
+        with self.assertRaises(util.NamedError) as error:
+            self.c.answer_join(name, True)
+        self.assertEqual(error.exception.name, "fingerprint-missing")
+        self.assertEqual(str(error.exception), "Compare the fingerprint first: %s." % fp)
+        with self.assertRaisesRegex(util.KiwiError, "another key"):
+            self.c.answer_join(name, True, fingerprint="AAAA-BBBB")
+        self.assertEqual(self.c.waiting_fingerprint(name), fp)
+        self.c.answer_join(name, False)
+        self.assertEqual(self.c.join_state(name), ("refused", None))
+
+    def test_a_withdrawn_invite_cannot_ask_for_a_comparison(self):
+        name = self.c.join(self.invite(), "", self.key(), "10.9.1.5", "kiwi-app")
+        with mock.patch.object(self.c.join_logins, "stops", return_value=True):
+            with self.assertRaisesRegex(util.KiwiError, "nobody asks"):
+                self.c.answer_join(name, True)
+
+    def test_allow_from_the_terminal(self):
+        fp = storemod.fingerprint(self.key())
+        for args in ([fp], ["--fingerprint", fp]):
+            with mock.patch("builtins.print"), mock.patch.object(controlsync, "joins_api", return_value={"waiting": [], "joined": [], "stopped": []}) as sent:
+                cli.main(["control", "joins", self.f.path, "allow", "pixel", *args, "--porcelain"])
+                self.assertEqual(sent.call_args.args[1:], ("allow", "pixel", fp))
+
     def test_it_waits_reads_nothing_and_joins_on_a_yes(self):
         code, key = self.invite(), self.key()
         name = self.c.join(code, "", key, "10.9.1.5", "kiwi-app")
@@ -50,7 +76,7 @@ class TestJoinWaits(StoreBase):
         got = self.c.joining()
         self.assertEqual([(j["name"], j["from"], j["again"]) for j in got], [("pixel", "10.9.1.5", False)])
         self.assertTrue(got[0]["invite"])
-        self.assertEqual(self.c.answer_join(name, True, "laptop"), "pixel")
+        self.assertEqual(self.c.answer_join(name, True, "laptop", self.c.waiting_fingerprint(name)), "pixel")
         self.assertIn(name, dict(self.c.controllers()))
         self.assertIsNone(self.c.join_state(name))
         self.assertIsNotNone(self.c.challenge(name))
@@ -79,7 +105,7 @@ class TestJoinWaits(StoreBase):
         key = self.key()
         self.assertEqual(self.c.join(self.invite(), "", key, "10.9.1.5", "kiwi-app"), name)
         self.assertEqual(self.c.join_state(name), ("waits", storemod.fingerprint(key)))
-        self.c.answer_join(name, True, "laptop")
+        self.c.answer_join(name, True, "laptop", self.c.waiting_fingerprint(name))
         self.assertIsNone(self.c.join_state(name))                               # hello gives the challenge, not the old no
         self.assertIsNotNone(self.c.challenge(name))
 
@@ -94,7 +120,7 @@ class TestJoinWaits(StoreBase):
         self.now[0] += 901
         self.assertIsNone(self.c.join_state(name))
         self.assertEqual(self.c.join(self.invite(), "", self.key(), "10.9.1.5", "kiwi-app"), name)
-        self.c.answer_join(name, True, "laptop")
+        self.c.answer_join(name, True, "laptop", self.c.waiting_fingerprint(name))
         self.assertIsNone(self.c.join_state(name))
 
     def test_the_same_code_twice_waits_beside_it_and_a_yes_refuses_the_other(self):
@@ -104,7 +130,7 @@ class TestJoinWaits(StoreBase):
         self.assertEqual((mine, theirs), ("pixel", "pixel-2"))
         self.assertEqual([j["again"] for j in self.c.joining()], [True, True])
         self.assertIn("A controller invite was used a second time (pixel-2)", [x["text"] for x in self.c.odd("x", time.time())])
-        self.c.answer_join(mine, True, "laptop")
+        self.c.answer_join(mine, True, "laptop", self.c.waiting_fingerprint(mine))
         self.assertEqual(self.c.join_state(theirs), ("refused", None))
         self.assertNotIn(theirs, dict(self.c.controllers()))
         self.assertIsNone(self.c.join(code, "", self.key(), "10.9.7.7", "kiwi-app"))     # used: nothing waits with it now
@@ -130,6 +156,7 @@ class TestJoinWaits(StoreBase):
         yes comes before the withdrawal or after it, never in between. In between it ended in a KeyError."""
         code = self.c.new_invite("https://control.test", "laptop", {"as": "pixel"}).split("#join=", 1)[1]
         name = self.c.join(code, "", self.key(), "10.9.1.5", "kiwi-app")
+        fp = self.c.waiting_fingerprint(name)
         other, got = [], []
 
         def offboard():
@@ -145,7 +172,7 @@ class TestJoinWaits(StoreBase):
                 return w
         self.c._waiting = Looked(self.c._waiting)
         try:
-            got.append(self.c.answer_join(name, True, "tablet"))
+            got.append(self.c.answer_join(name, True, "tablet", fp))
         except KeyError as e:
             self.fail("the yes ended in a KeyError: %r" % e)
         other[0].join(10)
@@ -169,7 +196,8 @@ class TestJoinWaits(StoreBase):
                 break
             time.sleep(0.05)
         got = []
-        yes = threading.Thread(target=lambda: got.append(self.c.answer_join(name, True, "tablet")), daemon=True)
+        fp = self.c.waiting_fingerprint(name)
+        yes = threading.Thread(target=lambda: got.append(self.c.answer_join(name, True, "tablet", fp)), daemon=True)
         yes.start()                                     # (it waits for the job's lock, under the join lock)
         yes.join(15)
         for _i in range(300):
@@ -186,11 +214,12 @@ class TestJoinWaits(StoreBase):
         code = self.invite()
         mine = self.c.join(code, "", self.key(), "10.9.1.5", "kiwi-app")
         theirs = self.c.join(code, "", self.key(), "10.9.7.7", "kiwi-app")
+        fp = self.c.waiting_fingerprint(theirs)
         let_in, second, got = self.c._let_in, [], []
 
         def answer():
             try:
-                got.append(self.c.answer_join(theirs, True, "tablet"))
+                got.append(self.c.answer_join(theirs, True, "tablet", fp))
             except Exception as e:      # (refused: what it should be)
                 got.append(e)
 
@@ -201,7 +230,7 @@ class TestJoinWaits(StoreBase):
                 second[0].join(0.5)
             return let_in(*a, **k)
         with mock.patch.object(self.c, "_let_in", slow):
-            self.c.answer_join(mine, True, "laptop")
+            self.c.answer_join(mine, True, "laptop", self.c.waiting_fingerprint(mine))
             second[0].join(10)
         self.assertIn(mine, dict(self.c.controllers()))
         self.assertNotIn(theirs, dict(self.c.controllers()))
@@ -257,6 +286,12 @@ class TestJoinWaitsApi(StoreBase):
             with e:
                 return e.code, json.loads(e.read() or b"null")
 
+    def test_refuse_without_a_fingerprint(self):
+        code = self.c.new_invite("https://control.test", "admin", {"as": "pixel"}).split("#join=", 1)[1]
+        self.c.join(code, "", storemod.keygen(self.c.store.pq())[1], "10.9.1.5", "kiwi-app")
+        self.assertEqual(self.call("POST", "/api/controllers/waiting/pixel", {"allow": False}, token=self.token),
+                         (200, {"name": "pixel", "allowed": False}))
+
     def test_join_waits_hello_says_so_and_a_yes_lets_it_in(self):
         code = self.c.new_invite("https://control.test", "admin", {"as": "pixel"}).split("#join=", 1)[1]
         st, other = self.call("POST", "/api/invite", {}, token=self.token)             # the device that makes a code knows its id
@@ -274,6 +309,8 @@ class TestJoinWaitsApi(StoreBase):
         st, got = self.call("GET", "/api/controllers/waiting", token=self.token)
         self.assertEqual([(w["name"], w["fingerprint"], w["again"], w["invite"]) for w in got["waiting"]], [("pixel", fp, False, mine)])
         self.assertEqual(self.call("POST", "/api/controllers/waiting/pixel", {"allow": "yes"}, token=self.token)[0], 400)
+        self.assertEqual(self.call("POST", "/api/controllers/waiting/pixel", {"allow": True}, token=self.token),
+                         (400, {"error": "Compare the fingerprint first: %s." % fp, "reason": "fingerprint-missing"}))
         # with the fingerprint that was shown, only that key
         st, no = self.call("POST", "/api/controllers/waiting/pixel", {"allow": True, "fingerprint": "AAAA-BBBB"}, token=self.token)
         self.assertEqual((st, got["waiting"][0]["fingerprint"] in no["error"]), (400, True), no)

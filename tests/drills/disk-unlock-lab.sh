@@ -164,6 +164,7 @@ chpasswd:
     - {name: root, password: $PW, type: text}
 ssh_pwauth: false
 UD
+        $(cat "$top/tests/drills/seed-host-key.sh")
         cat > network-config <<NC
 version: 2
 ethernets:
@@ -1451,7 +1452,7 @@ step_net_up() {
     else vm_make ctl $CTL 2048 && vm_make tang $T1 1024 && vm_make tang2 $T2 1024 || return 1; fi
     for a in $all; do a=${a#*:}; answers "$a" 300 || { check 1 "$a answers"; return 1; }; on "$a" "cloud-init status --wait >/dev/null 2>&1; true"; done
     for n in $all; do
-        on "${n#*:}" "test -e /var/lib/kiwi-server/role.done" 2>/dev/null || nk_said adopt "$NL/fleet.yaml" "$P-${n%%:*}" --as "core@${n#*:}" --new-host-key
+        on "${n#*:}" "test -e /var/lib/kiwi-server/role.done" 2>/dev/null || nk_said adopt "$NL/fleet.yaml" "$P-${n%%:*}" --as "core@${n#*:}" --new-host-key --fingerprint "$(host "cat $D/seed-${n%%:*}/fingerprint")"
         check $? "$P-${n%%:*} is adopted and applied"
     done
     nk_said secrets init "$NL/fleet.yaml" && grep -c AGE-SECRET-KEY "$L/nk.txt" >/dev/null; rm -f "$L/nk.txt"        # (its recovery key was in there)
@@ -1968,7 +1969,7 @@ step_public_up() {
     rings_on "net = {'address': '$MA/24', 'gateway': '$N.1', 'dhcp': False}
 hosts[P + '-ma'] = {'role': 'master', 'target': 'debian', 'network': net, 'quiet': ['disk-plain'], 'master': {'modules': ['vpn-server', 'dns'], 'vpn-server': {'wg_host': '$AWAY'}, 'dns': {'mullvad_socks': False}}}
 hosts[P + '-m']['node'].update(vpn=True, modules=['mesh', 'tang'], tang={'rings': {'home': '7500'}})"; check $? "both are in the network's settings"
-    if on $MA "test -e /var/lib/kiwi-server/role.done" 2>/dev/null; then apply_page ma; else kiwi adopt "$L/fleet.yaml" $P-ma --as core@$MA --new-host-key 2>&1 | tail -n 3 | command cut -c1-250; [ "${PIPESTATUS[0]}" = 0 ]; fi; check $? "$P-ma is adopted and applied"
+    if on $MA "test -e /var/lib/kiwi-server/role.done" 2>/dev/null; then apply_page ma; else kiwi adopt "$L/fleet.yaml" $P-ma --as core@$MA --new-host-key --fingerprint "$(host "cat $D/seed-ma/fingerprint")" 2>&1 | tail -n 3 | command cut -c1-250; [ "${PIPESTATUS[0]}" = 0 ]; fi; check $? "$P-ma is adopted and applied"
     page run setup only=1 $P-m; apply_page m; check $? "Connect to VPN, then Apply on $P-m"
     s=$(within 120 on $M "podman exec kn-tang-home true 2>/dev/null; ping -c 1 -W 2 10.8.0.1 >/dev/null"); check $? "it has a Tang server, and reaches the master through the VPN ($s)"
     rings_on "raw['clients'][P + '-pc'] = dict(raw['clients'].get(P + '-pc') or {}, unlock={'rings': ['home']})"

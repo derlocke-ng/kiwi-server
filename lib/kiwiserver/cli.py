@@ -9,6 +9,7 @@ import getpass
 import hashlib
 import socket
 import datetime
+import io
 import json
 import os
 import queue
@@ -1931,7 +1932,7 @@ def add_on_node(args):
     elif take_over:
         login, address = take_over.split("@", 1)
         body = dict(common, kind="board" if args.arch == systems.for_add("board").ARCH else "home", way="debian", address=address, login=login,
-                    password=password, preset=args.preset or "minimal", plain=bool(args.accept_plain_disk), **apps)
+                    password=password, preset=args.preset or "minimal", plain=bool(args.accept_plain_disk), fingerprint=args.fingerprint or "", **apps)
     elif board:
         body = dict(common, kind="board", way="image", board=args.board or "", preset=args.preset or "minimal",
                     plain=bool(args.accept_plain_disk), builder=getattr(args, "builder", None) or "",
@@ -1964,6 +1965,10 @@ def add_machine_there(args, body, take_over):
             raise KiwiError("the control page restarted while job %s ran, and the job ended with it: %s's page shows "
                             "where it stopped" % (jid, name))
         if state != "ok":
+            api, _key = controlsync.api_for(d)
+            job = api.call("GET", "/api/jobs/%s" % jid)[1] or {}
+            if job.get("reason") == "host-key-new" and job.get("fingerprints"):
+                adoptmod.question(job["fingerprints"], adoptmod.asked_why(job.get("error") or "").strip())
             raise KiwiError("taking %s over failed on the control node (job %s, its log above)" % (name, jid))
         return True
     util.say("%s is added on the control node%s" % (name, "; its page shows the next step" if made.get("next") or jid is None
@@ -1994,6 +1999,8 @@ def with_at_boot(args, add):
         return True
     after = set((yaml.safe_load(util.read_text(args.fleet)) or {}).get("hosts") or {})
     new = sorted(after - before)
+    if not new and getattr(args, "take_over", None) and got:
+        new = [got]     # Continue in Add completed the machine that the first attempt added.
     if new:
         fleet = config.Fleet.load(args.fleet)
         set_at_boot(fleet, {}, new, value)
@@ -2026,21 +2033,39 @@ def _cmd_add(args):
             if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}@[0-9.]+", take_over):
                 raise KiwiError("--take-over takes its login, like root@192.168.1.40")
             password = sys.stdin.readline().rstrip("\n") if args.password_stdin else ""
-        name = setupmod.add_home_machine(args.fleet, args.preset or "minimal",
-                                         take_over.split("@", 1)[1] if take_over else args.address or "", args.name or "",
-                                         systems.for_add("takeover").NAME if take_over else args.target or "", args.gateway or "",
-                                         modules=[m for m in args.modules.split(",") if m] if args.modules is not None else None,
-                                         auto_data_disk=args.auto_data_disk, as_is=bool(take_over), arch=args.arch or "", board=args.board or "",
-                                         accept_plain=bool(getattr(args, "accept_plain_disk", False)),
-                                         builder=getattr(args, "builder", None) or "", dns=getattr(args, "dns", None) or "")
-        util.say("added %s as a node to %s" % (name, args.fleet))
+        # Continue in Add, and Adopt again after a wrong password or Cancel, use the machine just added with the choices already
+        # written for it. Without a name too: each try added another machine at the same address.
+        name = ""
+        if take_over and (not args.name or args.name in taken):
+            fleet = config.Fleet.load(args.fleet)
+            for candidate in not_installed(fleet):
+                if args.name and candidate != args.name:
+                    continue
+                row = _adopt_row(fleet.hosts[candidate])
+                if machtable.as_it_runs(row) and row["address"].split("/")[0] == take_over.split("@")[1]:
+                    name = candidate
+                    util.say("%s was added already. It is adopted with the settings it has." % name)
+                    break
+        if not name:
+            name = setupmod.add_home_machine(args.fleet, args.preset or "minimal",
+                                             take_over.split("@", 1)[1] if take_over else args.address or "", args.name or "",
+                                             systems.for_add("takeover").NAME if take_over else args.target or "", args.gateway or "",
+                                             modules=[m for m in args.modules.split(",") if m] if args.modules is not None else None,
+                                             auto_data_disk=args.auto_data_disk, as_is=bool(take_over), arch=args.arch or "", board=args.board or "",
+                                             accept_plain=bool(getattr(args, "accept_plain_disk", False)),
+                                             builder=getattr(args, "builder", None) or "", dns=getattr(args, "dns", None) or "")
+            util.say("added %s as a node to %s" % (name, args.fleet))
         if take_over:
-            import io as _io
-            sys.stdin = _io.StringIO(password + "\n")
-            rc = main(["adopt", args.fleet, name, "--as", take_over, "--password-stdin", "--new-host-key"])
-            if rc:                      # (Kiwi Server's form goes by the exit status)
+            old = sys.stdin
+            try:
+                sys.stdin = io.StringIO(password + "\n")
+                rc = main(["adopt", args.fleet, name, "--as", take_over, "--password-stdin"]
+                          + (["--fingerprint", args.fingerprint] if args.fingerprint else []))
+            finally:
+                sys.stdin = old
+            if rc:
                 raise SystemExit(rc)
-            return
+            return name
         util.say("next: kiwi-server next %s %s walks it through: its VPN, its install media, its setup"
                  % (os.path.basename(args.fleet), name))
         return
@@ -2859,10 +2884,10 @@ STARTS_IN = 300         # seconds a machine that was given its disk's key has to
 def _running_keys(h):
     """Only keys recorded for the machine itself. A lease, including the one given with --at, can belong to anyone."""
     names = {n for a in remote.addresses(h) for n in (a, "[%s]:22" % a, "[%s]:%d" % (a, remote.ssh_port(h)))}
-    keys = []
-    if systems.get(h.target).MEDIA == "board" and luks.one_time_key(h):
-        with contextlib.suppress(OSError):
-            keys.append(util.read_text(luks._path(h.fleet, h.name, "host")).strip())
+    image = ""
+    with contextlib.suppress(OSError):
+        image = adoptmod.image_key(h)
+    keys = [image] if image else []
     path = h.fleet.resolve_path("secrets/known_hosts")
     with contextlib.suppress(OSError):
         lines = util.read_text(path).splitlines()
@@ -6826,7 +6851,7 @@ def cmd_openwrt(args):
     if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}@[0-9.]+", args.apply):
         raise KiwiError("--apply takes the router's login, like root@192.168.1.1")
     import tempfile
-    with tempfile.TemporaryDirectory(prefix="kiwi-router-", dir=remote.ram_folder()) as tmp:
+    with backupmod.stopped_as_interrupt(), tempfile.TemporaryDirectory(prefix="kiwi-router-", dir=remote.ram_folder()) as tmp:
         env = remote.askpass_env(password, tmp) if password else remote.no_desktop_askpass()
         opts = ["-o", "ConnectTimeout=15", "-o", "StrictHostKeyChecking=accept-new", "-o", "IdentitiesOnly=yes"] + remote.jump_opts()
         if remote.KNOWN_HOSTS:
@@ -8515,8 +8540,14 @@ def cmd_adopt(args):
         script, _b = Renderer(fleet, roles, out_dir_for(args, fleet), make_tc(args), ms, media_dir_for(args, fleet)).script(hosts[0])
         tgt = adoptmod.run_coreos(hosts[0], getattr(args, "as"), script, key=args.key)
     else:
-        tgt = adoptmod.run(hosts[0], getattr(args, "as"), new_host_key=args.new_host_key, password=password,
-                            taken=lambda: record_adopted(fleet, hosts[0].name))
+        login, proven = getattr(args, "as"), False
+        if reinstallmod.record(hosts[0]):
+            reinstallmod.first_login(hosts[0], lambda: remote.address_of(login))
+            proven = bool(reinstallmod.record(hosts[0]))
+            args.new_host_key = False
+        tgt = adoptmod.run(hosts[0], login, new_host_key=args.new_host_key, password=password, fingerprint=args.fingerprint or "", proven=proven,
+                           taken=lambda: record_adopted(fleet, hosts[0].name))
+        args.new_host_key = False       # apply must keep the key which just proved the login
     util.say("%s: adopted; now its role" % hosts[0].name)
     args.hosts, args.ssh, args.no_run = [hosts[0].name], tgt, False
     cmd_apply(args)
@@ -9237,6 +9268,10 @@ def cmd_control(args):
         what, more = args.link or "", getattr(args, "more", None) or []
         if what not in ("", "allow", "refuse", "not-me", "again") or bool(what) != bool(more) or len(more) > 2:
             raise KiwiError("allow, refuse or not-me and the device, or again and the account, as `control joins` lists them")
+        if what == "allow" and args.fingerprint:
+            if len(more) > 1 and more[1] != args.fingerprint:
+                raise KiwiError("Give just one fingerprint.")
+            more = [more[0], args.fingerprint]
         got = controlsync.joins_api(fleet_dir, what, *(more + ["", ""])[:2], key=key)
         if args.porcelain:
             print(json.dumps(got))
@@ -10311,12 +10346,15 @@ def accounts_erase(args, fleet, roles, acc, what, rest):
 def accounts_handover(args, fleet, roles, ms, acc):
     """accounts handover NAME: what they own in Nextcloud, Forgejo, Paperless and Immich, and who could take it over (JSON).
     accounts handover NAME APP@MACHINE PERSON: done there (handover.py). When their account is disabled, their access in that app ends first.
-    A network without the accounts app (`acc` None) goes by the names of the apps' own users, and theirs is off first; PERSON - only does that."""
+    A network without the accounts app (`acc` None) goes by the names of the apps' own users, and theirs is off first; PERSON - only does that.
+    NAME/ID: the account with that id, whoever has the name by now (an offboarding, offboard.who); NAME/-: nobody's account, the apps' own user."""
     from . import erase as erasemod, handover, people as peoplemod
     rest = [a.strip() for a in args.arg or []]
     if len(rest) not in (1, 3) or not rest[0]:
         raise KiwiError("accounts handover NAME, or accounts handover NAME APP@MACHINE PERSON")
-    name = rest[0].lower()
+    name, _sl, pid = rest[0].lower().partition("/")
+    if _sl and pid != "-" and not (acc is not None and peoplemod.ID.fullmatch(pid)):
+        raise KiwiError("accounts handover NAME/ID: %s" % ("not the id of an account" if acc is not None else "this network has no accounts"))
     hosts = [h for h in fleet.hosts.values() if h.role in roles and not h.validate(roles) and not h.standby_of]
     for h in hosts:
         rolesmod.resolve_settings(roles[h.role], h, ms)
@@ -10328,8 +10366,13 @@ def accounts_handover(args, fleet, roles, ms, acc):
     def ids(who):
         """({the ids of an account of this name}, {id: name} of the accounts there are)."""
         got, now = erasemod.ids(there, who, remote.run, remote.reach, args.ssh, off)
+        if who == name and not _sl and len(rest) == 3 and len(got) > 1:         # (the things of the one are not the other's)
+            raise KiwiError("%d accounts had the name %s. Say whose things go: %s" % (len(got), name, ", ".join(
+                "%s/%s (%s)" % (name, x["id"], "deleted %s" % x["until"] if x["until"] else "there now") for x in got)))
         return ([erasemod.meant({"ids": got})] if erasemod.meant({"ids": got}) else []), now
     mine, names = ids(name) if there else ([], None)
+    if _sl:
+        mine = [pid] if pid != "-" else []
     if len(rest) == 1:
         apps, away = handover.look(machines, name, mine, names), {(names or {}).get(i) for i in off}
         print(json.dumps({"name": name, "apps": [dict(x, people=[p for p in x["people"] if p[0] not in away]) for x in apps]}))
@@ -11838,7 +11881,7 @@ def _enroll_one(args, pushes=None, messages=None):
         print(qrmod.text_blocks(text))
 
 
-DESK_SET = ("managed", "tunnel", "tunnel_choice", "rings", "apps", "auto_connect") + formmod.DESK_INSTALL
+DESK_SET = ("managed", "tunnel", "tunnel_choice", "rings", "apps", "auto_connect", "boot_ssh") + formmod.DESK_INSTALL
 
 
 def desk_values(pairs, password=None):
@@ -11857,7 +11900,7 @@ def desk_values(pairs, password=None):
             raise KiwiError("a desktop has no setting %s (there is: %s)" % (k, ", ".join(DESK_SET)))
         if k in settings or k in install:
             raise KiwiError("%s is given twice" % k)
-        if k in ("managed", "tunnel_choice", "auto_connect"):
+        if k in ("managed", "tunnel_choice", "auto_connect", "boot_ssh"):
             if v not in ("yes", "no"):
                 raise KiwiError("%s=yes or %s=no" % (k, k))
             settings[k] = v == "yes"
@@ -11913,7 +11956,7 @@ def desk_set(args, fleet, name, have):
     if settings:
         block = machtable.desk_settings(block, network_rings=machtable.rings_of(data), managed=settings.get("managed"),
                                         tunnel=settings.get("tunnel"), choice=settings.get("tunnel_choice"), rings=settings.get("rings"), apps=settings.get("apps"),
-                                        auto=settings.get("auto_connect"))
+                                        auto=settings.get("auto_connect"), boot_ssh=settings.get("boot_ssh"))
     if install:
         wifi = install.get("wifi")
         if wifi and not wifi.get("password"):       # (its name again with no password: the one it has, as on the page)
@@ -11933,6 +11976,9 @@ def cmd_client(args):
     agent that reports to the control node."""
     import yaml
     from . import clientagent, controlsync, machtable
+    logins = getattr(args, "logins", None)
+    if logins and (args.action != "remove" or not args.ssh):
+        raise KiwiError("Use --logins with desktop remove --ssh.")
     if getattr(args, "values", None) and args.action != "set":
         raise KiwiError("KEY=VALUE goes with set: kiwi-server desktop set %s NAME KEY=VALUE…" % typed_path(args.fleet))
     tunnel, choice = getattr(args, "tunnel", None), getattr(args, "tunnel_choice", None)
@@ -12153,8 +12199,42 @@ def cmd_client(args):
             ca = ""
             with contextlib.suppress(OSError, ValueError):
                 ca = util.read_text(fleet.resolve_path("secrets/ca/kiwiCA.pem"))
-            said = remote.run(args.ssh, clientagent.leave_there(name, agentmod.url(fleet, ms) or "", ca)).decode(errors="replace").strip()
-            if said != "leaves":
+
+            def there(choice):
+                script = clientagent.leave_there(name, agentmod.url(fleet, ms) or "", ca, logins=choice)
+                return remote.run(args.ssh, script).decode(errors="replace").strip()
+
+            # Both calls check the computer and its network. Only the second starts the detached job.
+            said = there("check")
+            how, _, words = said.partition("\n")
+            if how == "ask" and not logins:
+                if not sys.stdin.isatty():
+                    raise KiwiError("Nothing changed. Run sudo kiwi-client-agent leave on the desktop or use --logins remove or --logins keep.")
+                print(words, file=sys.stderr)
+                try:
+                    while True:
+                        answer = input("Answer yes or no. ").strip().lower()
+                        if answer in ("yes", "y", "no", "n", ""):
+                            break
+                except EOFError:
+                    raise KiwiError("Nothing changed because the agent received no answer.") from None
+                logins = "remove" if answer in ("yes", "y") else "keep"
+            if how == "keep":
+                if logins == "remove":
+                    raise KiwiError(words or "Network logins and admin rights must stay on this computer.")
+                if words:
+                    util.say(words)
+            if how == "legacy":
+                if logins == "remove":
+                    raise KiwiError("This agent is too old to remove network logins. Nothing was removed.")
+                said = there("")
+                if said == "leaves":
+                    util.say("Network logins and admin rights stay on this computer.")
+            elif how == "none":         # (said again with the answer: a report may have put its logins there since)
+                said = there(logins or "keep")
+            elif how in ("ask", "keep", "done"):
+                said = there(logins if how == "ask" else how)
+            if how not in ("legacy", "none", "ask", "keep", "done") or said != "leaves":
                 why = ("%s has no /etc/kiwi-client/conf: it is not known to be %s" % (args.ssh, name) if not said else
                        "kiwi-client-agent on %s is missing or too old to leave the network" % args.ssh if said == "old" else
                        "%s is a desktop %s that knows neither this network's control page nor its CA (it reports to %s)" % (
@@ -16638,6 +16718,34 @@ def _unlocking(args, host):
             and bool(os.environ.get("KIWI_CONTROL_JOB")) and _sends_password(host))
 
 
+def _sent_later(args, fleet, host):
+    """Does the question say that the control node sends the password: the restart goes there as its job (reboot_at_control)."""
+    if getattr(args, "self_unlock", False):     # (then its disk opens by itself)
+        return False
+    return (args.action == "restart" and not args.ssh and not getattr(args, "no_unlock", False) and to_control_node(fleet.dir)
+            and _sends_password(host))
+
+
+def reboot_at_control(fleet, host, at=""):
+    """A person's Reboot is the control node's job wherever one answers: it sends the LUKS password afterwards (unlock_too), and its
+    Activity names the person. True: done there. False: done here, as it always was: this is the control node or its machine, the
+    network has none, or this computer cannot log in there now. A job it refuses or that fails ends this."""
+    from . import controlsync
+    if not to_control_node(fleet.dir) or agentmod.control_host(fleet) is host:
+        return False
+    try:
+        controlsync.api_for(fleet.dir, timeout=20)
+    except KiwiError as e:
+        util.warn("%s is rebooted from here: %s%s" % (host.name, str(e).splitlines()[-1].rstrip("."),
+                                                      ". Use Unlock disk afterwards" if not at and _sends_password(host) else ""))
+        return False
+    # (a master takes this computer's way to the control node with it)
+    away = "%s was told to reboot: do not send it again." % host.name if host in fleet.masters() else ""
+    if not controlsync.run_api(fleet.dir, os.path.basename(fleet.path), "reboot", [host.name], None, at=at, bare=True, away=away):
+        sys.exit(1)
+    return True
+
+
 def reboot_several(args, fleet, roles, ms, hosts):
     """Several machines rebooted one after the other (careful.reboot): on the control node, where the network has one."""
     from . import power as powermod
@@ -16648,7 +16756,8 @@ def reboot_several(args, fleet, roles, ms, hosts):
     for e in check(fleet, roles, ms, hosts, strict=False):      # (nothing is written: a wrong setting is no reason to stay up)
         util.warn(e)
     names, me = [h.name for h in hosts], agentmod.control_host(fleet)
-    words = powermod.several(names, [h.name for h in hosts if unlock._way(h).startswith("by a person") and not _unlocking(args, h)],
+    words = powermod.several(names, [h.name for h in hosts if unlock._way(h).startswith("by a person") and not _unlocking(args, h)
+                                     and not _sent_later(args, fleet, h)],
                              control=me is not None and me.name in names)
     if args.porcelain:
         print(json.dumps({"hosts": names, "action": args.action, "what": [words]}))
@@ -16702,7 +16811,7 @@ def cmd_power(args):
     host = hosts[0]
     if host.role in roles:
         rolesmod.resolve_settings(roles[host.role], host, ms)       # its modules: the control page, say
-    words = powermod.what(host, roles, args.action, self_on, unlocking=_unlocking(args, host))
+    words = powermod.what(host, roles, args.action, self_on, unlocking=_unlocking(args, host), sends=_sent_later(args, fleet, host))
     if args.porcelain:
         print(json.dumps({"host": host.name, "action": args.action, "what": words}))
         return
@@ -16742,6 +16851,8 @@ def cmd_power(args):
             if bad:
                 raise KiwiError("%s is not %s: %s is not back (%s), and %s carries the network alone. Try again when %s is back."
                                 % (host.name, "switched off" if args.action == "off" else "restarted", name, "; ".join(bad), host.name, name))
+    if args.action == "restart" and not args.ssh and not self_on and reboot_at_control(fleet, host, at="no-unlock" if skip else ""):
+        return
     if args.action == "off":
         # off on purpose: not gone. Nothing switches its parts away and nothing restarts it, until it answers again
         mark_off(fleet, host.name, True)
@@ -16877,9 +16988,40 @@ def self_unlock(args, fleet):
     util.say("%s: Self-unlock until %s, for one reboot. %s" % (h.name, util.at(until), selfunlock.INFO))
 
 
+def set_boot_ssh(fleet, name, value):
+    """The same settings and checks as the two Disk forms."""
+    from . import clientagent, controlsync, unlockset
+    if name in fleet.hosts:
+        groups = formmod.groups({}, [], fleet.raw, name)
+        typed = unlockset.typed(groups, name, "ssh", value)
+        body = {"host": name, "values": typed}
+        path, block = ("hosts", name, "unlock"), dict((fleet.raw["hosts"][name] or {}).get("unlock") or {})
+        block["ssh"] = value == "on"
+    elif name in clientagent.names(fleet):
+        body = {"desktop": name, "settings": {"boot_ssh": value == "on"}}
+        path = ("clients", name)
+        block = machtable.desk_settings(clientagent.names(fleet)[name], **body["settings"])
+    else:
+        raise KiwiError("Choose a machine or PC in this network.")
+    if to_control_node(fleet.dir):
+        got = controlsync.on_node(fleet.dir, os.path.basename(fleet.path), lambda: controlsync.settings_api(fleet.dir, [body]))
+        if got["error"]:
+            raise KiwiError(got["error"])
+    else:
+        text = fleettext.change(util.read_text(fleet.path), path, block)
+        if not text:
+            raise KiwiError("The Boot SSH setting could not be saved.")
+        _write_checked(fleet, text)
+    util.say("Boot SSH is set to %s for %s." % (value, name))
+
+
 def cmd_unlock(args):
     """A machine waiting at boot for a ring it cannot reach by itself: forward the ring in."""
     fleet, roles, ms = load(args)
+    if getattr(args, "boot_ssh", None):
+        if not args.host or args.more:
+            raise KiwiError("Choose one machine or PC for Boot SSH.")
+        return set_boot_ssh(fleet, args.host, args.boot_ssh)
     if getattr(args, "restart_window", False):
         h = fleet.hosts.get(args.host)
         until = unlock.restart_until(fleet_state(fleet), args.host, fleet)
@@ -17148,7 +17290,13 @@ def unlock_groups(fleet, roles, ms):
         return [], []
     times = tangkeys.group_times(fleet)
     aways = awaymod.shown_now(awaymod.shown(fleet, servers), awaymod.times(fleet), tangkeys.paused(fleet)) if awaymod.parts(servers) else {}
-    return unlock.groups_now(rows, times), unlock.pcs_now(pcs, times, {n: {"away": a} for n, a in aways.items()})
+    from . import clientagent
+    folder = os.environ.get("KIWI_AGENT_REPORTS")
+    said = {r["name"]: r for r in clientagent.rows(folder, tangkeys.clients(fleet))} if folder else {}
+    unlock.pc_removals(fleet, said.values())
+    for n, a in aways.items():
+        said.setdefault(n, {})["away"] = a
+    return unlock.groups_now(rows, times), unlock.pcs_now(pcs, times, said)
 
 
 def group_hours(text):
@@ -17321,7 +17469,7 @@ def unlock_by_control(fleet, names, args):
     a port, one Tang server, minutes, without tunnels, the LUKS password by hand), and not while the control node does not
     answer: then from here, and said."""
     from . import controlsync
-    if any(getattr(args, k, None) for k in ("manual", "address", "port", "ring", "minutes", "planned", "no_tunnel")) \
+    if any(getattr(args, k, None) for k in ("manual", "address", "port", "ring", "minutes", "planned", "no_tunnel", "no_emergency")) \
             or not to_control_node(fleet.dir):
         return False
     control = agentmod.control_host(fleet)
@@ -17331,6 +17479,9 @@ def unlock_by_control(fleet, names, args):
         if controlsync.run_api(fleet.dir, os.path.basename(fleet.path), "unlock", names, bare=True):
             return True
     except (KiwiError, OSError) as e:
+        if any(n not in fleet.hosts for n in names):
+            util.warn("The control node does not answer. This computer tries to unlock the disk without an audit entry.")
+            return False
         util.warn("the control node does not answer (%s): unlocked from here, without an entry in its audit log"
                   % str(e).splitlines()[-1][:120])
         return False
@@ -17437,7 +17588,7 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
     from . import tangkeys
     have = tangkeys.clients(fleet)      # (none of the machines among them)
     pcs = [n for n in dict.fromkeys(names or ()) if n in have]
-    if pcs:                         # (a PC or laptop with Kiwi Agent: its Tang servers alone, after the machines they run on)
+    if pcs:                         # (a PC or laptop with Kiwi Agent: after the machines that run its Tang servers)
         if planned or ring or address or port:
             raise KiwiError("%s: its Tang servers unlock it, nothing else can be named for a PC" % pcs[0])
         names = [n for n in names if n not in pcs]
@@ -17445,7 +17596,13 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
     failed = []
     for name in unlock_order(fleet, list(hosts)) + pcs:
         if name in pcs:
-            if not unlock_pc(fleet, servers, name, minutes, person):
+            try:
+                if not unlock_pc(fleet, servers, name, minutes, person and not restart):
+                    failed.append(name)
+            except KiwiError as e:
+                if len(hosts) + len(pcs) == 1:
+                    raise
+                util.warn(str(e))
                 failed.append(name)
             continue
         h = hosts[name]
@@ -17531,20 +17688,71 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
 
 
 def unlock_pc(fleet, servers, name, minutes=None, person=True):
-    """Unlock disk of a PC or laptop with Kiwi Agent: its Tang servers answer for it for its minutes, with its emergency key. It has no
-    Boot SSH, so nothing is sent to it: while they are silent its LUKS password opens it at its screen. True when one was told."""
-    from . import tangkeys
-    u = tangkeys.clients(fleet)[name].get("unlock")
-    u = u if isinstance(u, dict) else {}
-    if not u.get("rings"):
+    """Unlock disk of a PC: its Tang servers first. Only a person's press can send the password, once. A later report confirms the opening,
+    even if it arrives during the Tang call. A PC that its Tang servers were told of and that is silent on SSH is most likely off: they
+    open it at its next start, as for one without Boot SSH, so that is no failure."""
+    from . import clientagent, pcboot, tangkeys
+    block = tangkeys.clients(fleet)[name]
+    u = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
+    folder = os.environ.get("KIWI_AGENT_REPORTS")
+    facts, granted = {}, False
+    if person and folder and pcboot.setting(block) and clientagent.disk_by_network(block):
+        path = clientagent.report_path(folder, name)
+        try:
+            before = os.stat(path)
+            facts = clientagent.parse(clientagent.read_report(path))
+        except OSError:
+            pass
+    ssh = facts.get("boot_ssh") in ("installed", "on") and facts.get("crypt") != 0
+    if u.get("rings"):
+        mins = max(1, min(int(minutes or u.get("minutes") or 5), 1440))
+        until = time.time() + mins * 60
+        granted = bool(tangkeys.let(fleet, servers, [name], mins, person=person).get(name))
+        if granted:
+            util.say("%s unlocks now if it waits, or at its next start, until %s" % (name, util.at(until)))
+        if ssh:
+            where = {}
+            tang_asked(folder, where)
+            if where.get(name) and all(r.endswith("-public") for r in where[name]):
+                return granted
+        elif granted:
+            return True
+        else:
+            util.warn("%s: none of its Tang servers could be told: its LUKS password at its screen" % name)
+            return False
+    elif not ssh:
         util.warn("%s has no Tang server: its LUKS password at its screen" % name)
         return False
-    mins = max(1, min(int(minutes or u.get("minutes") or 5), 1440))
-    until = time.time() + mins * 60
-    if not tangkeys.let(fleet, servers, [name], mins, person=person).get(name):
-        util.warn("%s: none of its Tang servers could be told: its LUKS password at its screen" % name)
+
+    def reported(seconds):
+        for second in range(seconds + 1):
+            if second:
+                time.sleep(1)
+            try:
+                now = os.stat(path)
+                if now.st_ino != before.st_ino or now.st_mtime_ns > before.st_mtime_ns:
+                    util.say("%s is unlocked. Kiwi Agent has reported." % name)
+                    return True
+            except OSError:
+                raise KiwiError("The PC's last report is missing.") from None
         return False
-    util.say("%s unlocks now if it waits, or at its next start, until %s" % (name, util.at(until)))
+
+    if reported(20 if u.get("rings") else 0):
+        return True
+    if u.get("rings"):
+        # An admin can switch it off or remove the PC while Tang answers.
+        fleet = config.Fleet.load(fleet.path)
+        block = tangkeys.clients(fleet).get(name)
+        if not pcboot.setting(block) or not clientagent.disk_by_network(block):
+            return granted
+    why, asked = unlock.send_pc_password(fleet, name, facts, folder)
+    # (also after a failure: the boot server can close its connection as the PC starts, and a PC that runs reports within its minute)
+    # (three minutes: with the timer of a PC that joined before OnActiveSec, its first report came up to 91 s after the password in the lab)
+    if reported(180 if why in ("", unlock.NO_REPORT % name) else 70 if asked and time.time() - before.st_mtime < 120 else 0):
+        return True
+    if why and not granted:
+        raise KiwiError(why)
+    util.warn(why or unlock.NO_REPORT % name)
     return True
 
 
@@ -19110,6 +19318,7 @@ def build_parser():
                    help="a node on site as Add machine adds one (its LAN address: --address, or the router's); "
                         "--home is its old name")
     s.add_argument("--modules", metavar="A,B", help="with --home: its apps, in place of the preset's")
+    s.add_argument("--fingerprint", metavar="SHA256:…", help="Use the SSH host key with this fingerprint.")
     s.add_argument("--take-over", metavar="USER@ADDR", help="a node that runs Debian already: added, then adopted (adopt)")
     s.add_argument("--password-stdin", action="store_true", help="with --take-over: its login's password on stdin, used once")
     s.add_argument("--arch", choices=systems.for_add("takeover").ARCHES, help="with --take-over: its processor (a board: arm64)")
@@ -19269,7 +19478,7 @@ def build_parser():
     s.add_argument("name", nargs="?", help="the desktop: a person's computer with Kiwi Agent (lowercase letters, digits, hyphens)")
     s.add_argument("values", nargs="*", metavar="KEY=VALUE",
                    help="set: its settings, as its Settings on the control page: managed=yes|no, tunnel=full|split|off, tunnel_choice=yes|no, auto_connect=yes|no, "
-                        "rings=home,away, apps=org.mozilla.firefox,… (a managed desktop's, from Flathub), and how it is installed: system, keymap, timezone, lang, disk, disk_key=network|own, "
+                        "rings=home,away, boot_ssh=yes|no, apps=org.mozilla.firefox,… (a managed desktop's, from Flathub), and how it is installed: system, keymap, timezone, lang, disk, disk_key=network|own, "
                         "network=dhcp or ADDRESS/PREFIX,GATEWAY[,DNS…], wifi=NAME (its password on stdin), admin_key; "
                         "an empty value puts it back to its default")
     s.add_argument("--away", action="store_true", help=argparse.SUPPRESS)       # policy: the one for away from home
@@ -19299,6 +19508,7 @@ def build_parser():
     s.add_argument("--admin-key", metavar="FILE", help="iso: an SSH public key: a local admin user `kiwi` who logs in by it only "
                                                        "(the admin's SSH key), and sshd on")
     s.add_argument("--ssh", metavar="USER@ADDR", help="install, remove: on another desktop, over SSH")
+    s.add_argument("--logins", choices=("remove", "keep"), help="Choose whether desktop remove --ssh removes network logins and admin rights.")
     s = sub("qr", cmd_qr); s.add_argument("file", help="a device's WireGuard config")
     s.add_argument("--png", action="store_true", help="a PNG image on standard output")
     s.add_argument("--svg", action="store_true", help="an SVG image on standard output")
@@ -19364,8 +19574,7 @@ def build_parser():
     s.add_argument("--dir", metavar="FOLDER", help="a synced folder (Nextcloud, …) instead of a control node: push, pull, join")
     s.add_argument("--name", help="join: what this controller is called there (default: its hostname)")
     s.add_argument("--login", metavar="ADDRESS", help="join: without an invite: you log in at the control page with this address")
-    s.add_argument("--fingerprint", metavar="FP", help="accept: the fingerprint of the key that this controller may have, as it shows it "
-                                                       "(without: asked at the terminal)")
+    s.add_argument("--fingerprint", metavar="FP", help="With accept or joins allow, give the fingerprint shown on the device.")
     s.add_argument("--address", help="join: where to connect when the control node's name does not resolve here")
     s.add_argument("--to", metavar="MACHINE", help="which control node, when several machines have the control app")
     s.add_argument("--force", action="store_true", help="overwrite a side that changed since the last sync")
@@ -19431,6 +19640,7 @@ def build_parser():
                    help="the board's own login (root or a sudo user, a password works), e.g. odroid@192.168.2.40")
     s.add_argument("--new-host-key", action="store_true",
                    help="the board was flashed again: forget the SSH host key the network knows for that address")
+    s.add_argument("--fingerprint", metavar="SHA256:…", help="Use the SSH host key with this fingerprint.")
     s.add_argument("--key", metavar="FILE", help="os coreos (a machine the starter stick installed): the SSH key that login takes")
     s.add_argument("--password-stdin", action="store_true",
                    help="the login password on stdin, used once and never kept. Leave it blank for an SSH key and passwordless sudo")
@@ -19737,6 +19947,7 @@ def build_parser():
     s.add_argument("host", nargs="?", metavar="machine", help="a machine, PC or laptop; none: Disk unlock, which Tang servers unlock which machine (new name: nbde)")
     s.add_argument("more", nargs="*", metavar="machine", help="more machines: unlocked in the order they need each other")
     s.add_argument("--all", action="store_true", help="Unlock all: every machine that waits at boot now")
+    s.add_argument("--boot-ssh", choices=("on", "off"), help="Set Boot SSH for one machine, PC or laptop.")
     s.add_argument("--at-boot", choices=("automatic", "planned", "on-demand"),
                    help="At boot of these machines and PCs, or the network's: unlocked without a person after every restart, after "
                         "planned ones, or never")

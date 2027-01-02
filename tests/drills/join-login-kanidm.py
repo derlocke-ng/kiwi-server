@@ -130,7 +130,7 @@ def device(what, name, *more):
             key = fh.read()
         api.login("laptop", key, LAB + "scratch")
         status, got = api.call("GET", "/api/controllers/waiting") if name == "list" else \
-            api.call("POST", "/api/controllers/waiting/" + name, {"allow": more[0] == "allow"}) if more[0] != "not-me" else \
+            api.call("POST", "/api/controllers/waiting/" + name, {"allow": True, "fingerprint": more[1]} if more[0] == "allow" else {"allow": False}) if more[0] != "not-me" else \
             api.call("POST", "/api/controllers/joined/" + name, {"mine": False})
         print(json.dumps([status, got]))
         return
@@ -290,7 +290,7 @@ def walk():
         big.goto(SITE + "/controllers")
         say("Waiting devices" in text(big) and "pixel" in text(big) and got["fingerprint"] in text(big), "the other admin sees it on Controllers")
         shot(big, "3-waiting-list")
-        say(call("laptop", "pixel", "allow")[0] == 200, "her laptop says yes")
+        say(call("laptop", "pixel", "allow", got["fingerprint"])[0] == 200, "her laptop says yes")
         said = call("state", "pixel")
         say(said["state"] == "in" and said["me"]["person"] == "mira" and said["me"]["role"] == "admin", "pixel is in, as mira's, an admin (%s)" % said.get("me"))
         pg.wait_for_timeout(6000)
@@ -336,7 +336,7 @@ def walk():
         say("slate waits for a yes" in text(big) and said["state"] == "yes" and said["by"] == ["admin", "recovery"],
             "omar's Allow with a password alone is his login and no yes (%s)" % said)
         shot(big, "14-waits-after-allow")
-        say(call("laptop", "slate", "allow")[0] == 200, "mira's laptop says yes")
+        say(call("laptop", "slate", "allow", got["fingerprint"])[0] == 200, "mira's laptop says yes")
         said = call("state", "slate")
         say(said["state"] == "in" and said["me"]["person"] == "omar" and said["me"]["role"] == "admin", "slate is in, as omar's (%s)" % said.get("me"))
         ctx.close()

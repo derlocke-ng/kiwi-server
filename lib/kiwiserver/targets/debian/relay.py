@@ -1,5 +1,6 @@
 """The unlock tunnel inside the boot image."""
 from .._boot import RETRY
+from .._bootimages import DEBIAN_CONF, post_update
 
 # Debian, Armbian: initramfs-tools. The client is dropbear's own (dropbear-bin, which dropbear-initramfs needs). Busybox sh.
 DEBIAN_HOOK = r'''#!/bin/sh
@@ -60,18 +61,7 @@ for f in $run/loops $run/*.pid; do
 done
 exit 0
 '''
-# the boot system holds a private key now: its image unreadable for the machine's users (initramfs.conf(5))
-DEBIAN_CONF = "UMASK=0077\n"
-# UMASK covers initramfs-tools' own image; Armbian's post-update hook (99-uboot) and flash-kernel make a u-boot copy
-# (uInitrd) with the default mode: after every rebuild, by whatever made it, all of them for root only. run-parts takes
-# them by name: zz-kiwi-relay after 99-uboot and zz-flash-kernel. A boot partition on FAT (/boot/firmware) has no modes.
-DEBIAN_POST_UPDATE = r'''#!/bin/sh
-# kiwi-server: Boot SSH's host key is in the boot system: its images for root only (backlog 209, 18 Dec 2026)
-for f in /boot/initrd.img-* /boot/uInitrd-* /boot/uInitrd /boot/initrd.img; do
-    if [ -e "$f" ]; then chmod 0600 "$f"; fi
-done
-exit 0
-'''
+DEBIAN_POST_UPDATE = post_update("/boot/initrd.img-* /boot/uInitrd-* /boot/uInitrd /boot/initrd.img")
 POST_UPDATE_PATH = "/etc/initramfs/post-update.d/zz-kiwi-relay"
 
 # Even without a tunnel, Dropbear has its own private host key. Before the first boot and before apt can rebuild an image.

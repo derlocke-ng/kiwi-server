@@ -412,6 +412,7 @@ def machine(name, listed, said, now=None, saved_after=False, changed=(), last_se
             "luks_kept": bool(listed.get("luks_kept")),           # its LUKS password is on record: Show, logged
             "luks_disk": bool(listed.get("luks_disk")), "luks_waits": bool(listed.get("luks_waits")),    # New LUKS password…
             "opens": listed.get("opens") or "",                   # how its disk opens at boot (cli.disk_opens)
+            "unlock_sent": bool(listed.get("unlock_sent")),       # after a person's Reboot the control node sends its LUKS password
             # added with the Debian it runs: waits for its adoption, or for its first apply after it (machtable)
             "adopts": machtable.not_adopted(listed) and phase != "invalid", "adopted": machtable.not_set_up(listed),
             "provider": listed.get("provider") or "",             # its hosting provider (vps.provider): Restart at provider
@@ -1736,6 +1737,10 @@ def silenced_row(s):
                info=info_of("“%s”" % said if said else "", "Re-tested at each apply; undone once fixed"))
 
 
+SSH_HOST_KEY = "SSH host key"
+SSH_COMPARE = "Compare it with the one on the machine."
+SSH_ASKED = "Compare the SSH host key"        # how adopt's own question begins; before it stands why it asks, if another key was known
+SSH_KEY_INFO = "On the machine: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub. A hosting provider shows it in its console."
 ADOPTED_WORDS = ("It is adopted and not set up yet.", "Set up installs its apps. Its system and its data stay.")
 NOT_ADOPTED_WORDS = ("It runs Debian already and is not adopted yet.", "Adopt it with an SSH key or password. It keeps its system and its data.")
 
@@ -2193,7 +2198,7 @@ def machine_cells(m, net, now, masters):
         ("never", "bad") if b else ("–", "")
     return {"name": m["name"], "go": "/hosts/%s" % m["name"], "tick": m["phase"] not in machtable.FRESH, "tags": more,
             # for the question before Reboot: its disk waits for its LUKS password after; the control page goes with it
-            "waits": m["x"]["opens"].startswith("by a person"), "control": "control" in m["modules"],
+            "waits": m["x"]["opens"].startswith("by a person") and not m["x"].get("unlock_sent"), "control": "control" in m["modules"],
             # for the bar's Power on: it does not answer, and whether a packet wakes it, or why not (wake.able)
             "away": away, "wakes": away and bool(wakes["can"]),
             "why": {"line": wakes["line"] or NO_WAKE, "go": settings_at(m["name"], wakes["go"]) if wakes.get("go") else "",
@@ -3911,7 +3916,8 @@ def unlock_pc(p):
     if p["waits"]:
         from . import unlock
         r["pills"] = r["pills"] + [(unlock.WAITING, "warn")]
-    if p["waits"] or p["can"] and p["until"] is None and p["acts"] == "on-demand":
+    ssh_only = not p.get("rings") and p.get("boot_ssh") in ("installed", "on")
+    if p["waits"] or p["can"] and (ssh_only or p["until"] is None and p["acts"] == "on-demand"):
         r["buttons"] = [button("Unlock disk", "run:unlock:%s" % p["name"], "suggested" if p["waits"] else "flat")]
     return r
 
@@ -3939,7 +3945,7 @@ def nbde(machines, said, error="", waiting=(), pending=(), groups=(), pcs=()):
     machines whose settings wait for Apply (the machine model's `pending`); `pcs`: every PC and laptop (unlock.pcs_now)."""
     if machines is None:
         return no_answer("unlock", "Disk unlock", error)
-    if not machines:
+    if not machines and not pcs:
         return {"key": "unlock", "title": "Disk unlock", "sub": "", "parts": [{
             "kind": "status", "icon": "changes-prevent-symbolic", "title": "No machines yet",
             "desc": "How each machine's disk is unlocked at boot shows here."}]}
@@ -4037,6 +4043,8 @@ DEVICE_COLS = (("name", "DEVICE", ""), ("group", "GROUPS", "Its VPN groups: what
 DESKTOP_COLS = (("name", "DESKTOP", ""), ("state", "STATE", ""), ("box", "VM HOST", ""), ("os", "OPERATING SYSTEM", ""),
                 ("vpn", "VPN", ""), ("disk", "DISK", ""), ("updates", "OS UPDATES", ""), ("menu", "", ""))
 DEVICES_INFO = ("WireGuard peers. Remove revokes a peer at once.")
+DESKTOP_REMOVE = ("The network refuses its reports and takes it off the VPN. Network logins and admin rights stay on the desktop. "
+                  "To remove them, cancel and choose Unenrol in Kiwi Agent on the desktop first.")
 DESKTOPS_INFO = ("Enrolled via Kiwi Agent: CA, VPN, updates; reports every minute.")
 DESKTOP_STATES = {"on": ("Reporting", "ok"), "away": ("Away", "dim"), "never": ("Not enrolled", "dim")}
 
@@ -4233,7 +4241,7 @@ def desktop_row(d, masters=(), now=None):
         menu.insert(0, {"label": "Unlock disk", "line": UNLOCK_PC, "do": "run:unlock:%s" % d["name"]})
     menu += device_person_menu(d) + [{"label": "Enrolment code…", "line": "A new one-time code for Kiwi Agent on it", "do": "desk-code:%s" % d["name"]},
              {"label": "Remove…", "line": "Its reports are refused, and it goes off the VPN", "do": "desk-remove:%s" % d["name"], "apart": True,
-              "ask": ["Remove %s?" % d["name"], "The network refuses its reports from now on, and it is taken off the VPN.", "Remove"]}]
+              "ask": ["Remove %s?" % d["name"], DESKTOP_REMOVE, "Remove"]}]
     return {"name": d["name"], "sub": " · ".join(x for x in ("managed desktop" if kind == "managed" else "", d.get("person") or "", host) if x), "tags": [],
             "go": "/desktops/%s" % d["name"], "mark": ("desktop", d["name"]), "cells": cells, "menu": menu}
 
@@ -4697,7 +4705,10 @@ def desktop_place(v, tab="overview", now=None):
     locked = v.get("locked")
     said = desk_line(f, rep)
     managed = block.get("kind") == "managed"
+    from . import pcboot
     tangs = isinstance(block.get("unlock"), dict) and block["unlock"].get("rings")
+    ssh = pcboot.setting(block) and f.get("boot_ssh") in ("installed", "on") and f.get("crypt") != 0 and clientagent.disk_by_network(block)
+    unlock_line = "The control node sends the LUKS password over SSH at home." if ssh and not tangs else UNLOCK_PC
     level = row_.get("level") or "dim"
     hero = {"dot": {"ok": "ok", "warn": "warn", "bad": "bad"}.get(level, "unknown"), "title": name,
             "pill": ("secret store closed", "dim") if locked else (machtable.DESKTOP_WORDS.get(row_.get("state"), row_.get("state") or "–"), level),
@@ -4705,7 +4716,7 @@ def desktop_place(v, tab="overview", now=None):
             "story": "", "pending": "", "chips": []}
     place = {"key": "desktop", "title": name, "sub": (row_.get("kind") or "desktop").lower(), "back": {"to": "/machines", "label": "Machines"},
              "hero": hero, "tab": tab,
-             "menu": ([{"label": "Unlock disk", "line": UNLOCK_PC, "do": "run:unlock:" + name}] if tangs else [])
+             "menu": ([{"label": "Unlock disk", "line": unlock_line, "do": "run:unlock:" + name}] if tangs or ssh else [])
              + [{"label": "Enrolment code…", "line": "A new one-time code for Kiwi Agent on it", "do": "desk-code:" + name},
                       {"label": "Make install media…", "line": "An encrypted install that enrols it, about 1.3 GB", "do": "desk-media:" + name},
                       {"label": "Install settings", "line": "What its install media install", "do": "/desktops/%s?tab=settings#install" % name}]
@@ -4715,7 +4726,7 @@ def desktop_place(v, tab="overview", now=None):
                   "ask": ["New LUKS password", desk_luks_new_ask(name), "New LUKS password"]}]
                 if clientagent.disk_by_network(block) else [])
              + [{"label": "Remove…", "line": "Its reports are refused, and it goes off the VPN", "do": "desk-remove:" + name, "apart": True,
-                       "ask": ["Remove %s?" % name, "The network refuses its reports from now on, and it is taken off the VPN.", "Remove"]}],
+                       "ask": ["Remove %s?" % name, DESKTOP_REMOVE, "Remove"]}],
              "tabs": [{"key": k, "title": t, "icon": i, "to": "/desktops/%s?tab=%s" % (name, k)} for k, t, i in DESK_TABS]}
     # (the page's own line on top of each tab: what was just done, an enrolment code made)
     waits = [] if locked or not (rep or {}).get("waits") else [{
@@ -4830,6 +4841,15 @@ def desk_apps(block):
     return [a for a in re.split(r"[\s,]+", apps) if a] if isinstance(apps, str) else list(apps)
 
 
+def pc_ssh_line(state, why):
+    if state == "failed":
+        if why in ("image", "boot-system"):
+            return "Not with its boot system: LUKS password there"
+        return {"no-disk": "Its disk is not encrypted", "other-ssh": "Another SSH server is in its boot system",
+                "room": "Not enough space on /boot"}.get(why, "The boot image could not be built")
+    return {"waiting": "Waiting for the PC", "installed": "Counts from the next restart", "removing": "Being removed"}.get(state, "")
+
+
 def desktop_settings(v):
     """A desktop's Settings, one form: This desktop (managed, its VPN), Tunnel, Disk (its Tang servers), Installation;
     with a place on the VPN and VPN groups to choose, its VPN groups above it (vpn_group_form: a step of its own)."""
@@ -4868,6 +4888,15 @@ def desktop_settings(v):
     rings = list(v.get("rings") or [])
     gaps = v.get("ring_gaps") or {}
     disk = [field("Tang server %s" % r, "ring." + r, "switch", r in bound, sub=gaps.get(r) or "") for r in rings] + ([field("", "rings_shown", "hidden", "1")] if rings else [])
+    from . import pcboot, unlock
+    report = v.get("report") or {}
+    facts = report.get("facts") or {}
+    if unlock.pc_ssh_offered(block, facts):
+        enabled = pcboot.setting(block)
+        state = unlock.pc_ssh_state(enabled, facts, report.get("boot_ssh_pending"))
+        disk += [field("Boot SSH", "boot_ssh", "switch", enabled, sub=pc_ssh_line(state, facts.get("boot_ssh_why")),
+                       info="At home only, by cable, when Tang does not open the disk. Its SSH host key lies on the boot partition, which is not encrypted."),
+                 field("", "boot_ssh_shown", "hidden", "1")]
     inner.append(group("Disk", disk or [row("LUKS password only", "This network runs no Tang server", lines=0, go="/unlock")],
                        desc="Network unlock (NBDE): its Clevis binding to these Tang servers" if rings else "",
                        info="Its LUKS password opens it at its console too." if rings else ""))
@@ -4926,6 +4955,10 @@ def desktop_changes(block, inst, typed, network_rings=()):
         apps = [a for a, _n, _l in clientagent.APPS if "app." + a in typed] + [a for a in re.split(r"[\s,]+", str(typed.get("apps_more") or "")) if a]
         if sorted(apps) != sorted(str(a) for a in desk_apps(block)):
             settings["apps"] = apps
+    if "boot_ssh_shown" in typed:
+        from . import pcboot
+        if ("boot_ssh" in typed) != pcboot.setting(block):
+            settings["boot_ssh"] = "boot_ssh" in typed
     if "rings_shown" in typed:
         un = block.get("unlock") if isinstance(block.get("unlock"), dict) else {}
         rings = [r for r in network_rings if "ring." + r in typed]
@@ -7039,7 +7072,8 @@ def rotate_keys(net, rot):
         "SSH keys", "rotate:ssh", rot.get("pending") or [], rot.get("last"), "Every machine gets a new one; nothing restarts",
         ["Rotate the SSH keys?", "Every machine gets a new SSH key; the old one stops working when the last machine "
                                 "has changed. Nothing restarts.", "Rotate"],
-        "Its old SSH key stops working when the others are done.")],
+        "Its old SSH key stops working when the others are done.")]
+        + ([row("Boot SSH", "Key from before: %s" % facts.listed(rot["boot_pcs"], 36), lines=0)] if rot.get("boot_pcs") else []),
         info="New SSH key and CA on every machine; old ones valid until all changed. Manual copies need the new key."))
     parts.append(group("Service secrets", [_rotation_row(
         "Service secrets", "rotate:seed", rot.get("seed_pending") or [], rot.get("seed_last"),

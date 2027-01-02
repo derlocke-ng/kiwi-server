@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 from test_api_provision import SECRET, TestProvisionApi as _Provision
-from test_kiwiserver import Base
+from test_kiwiserver import Base, KEY
 from kiwiserver import addflow, adopt as adoptmod, cli, fleetstate, ui, util
 from kiwiserver.util import KiwiError
 
@@ -28,7 +28,7 @@ class TestTheLastCheck(Base):
         def run_ok(tgt):
             asked.append(tgt)
             return answers[min(len(asked), len(answers)) - 1]
-        with mock.patch.object(adoptmod, "bundle", lambda host: b"bundle"), \
+        with adoptmod.remote.setup_key("192.168.1.33", [KEY]), mock.patch.object(adoptmod, "bundle", lambda host: b"bundle"), \
                 mock.patch.object(adoptmod.remote, "run_ok", run_ok), \
                 mock.patch.object(adoptmod.remote, "KNOWN_HOSTS", ""), \
                 mock.patch.object(adoptmod, "LOGIN_WAITS", (0, 0, 0), create=True):      # (a test before may have left its own record set)
@@ -62,7 +62,7 @@ class TestTheLogin(Base):
         def runner(argv, **kw):
             said.append(argv)
             return types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"")
-        with mock.patch.object(adoptmod, "bundle", lambda host: b"bundle"), mock.patch.dict(os.environ, HOME=home), \
+        with adoptmod.remote.setup_key("192.168.1.33", [KEY]), mock.patch.object(adoptmod, "bundle", lambda host: b"bundle"), mock.patch.dict(os.environ, HOME=home), \
                 mock.patch.object(adoptmod.remote, "KNOWN_HOSTS", os.path.join(home, "known")), self.assertRaises(KiwiError):
             adoptmod.run(f.hosts["sloe"], "root@192.168.1.33", runner=runner)
         self.assertEqual([said[0][i + 1] for i, x in enumerate(said[0]) if x == "-i"], [network, os.path.join(home, ".ssh", "id_ed25519")])

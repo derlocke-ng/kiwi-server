@@ -88,6 +88,7 @@ vm() {          # NAME KEYS-FILE: a Debian 13 VM with its fixed address; the key
     vh "set -e; cd $D; cp $IMAGES/debian-13.qcow2 $n.qcow2; qemu-img resize -q $n.qcow2 ${GB[$n]}G; rm -rf seed-$n; mkdir seed-$n; cd seed-$n
         printf 'instance-id: $N-$n\nlocal-hostname: $n\n' > meta-data
         { printf '#cloud-config\ndisable_root: false\nssh_pwauth: false\nssh_authorized_keys:\n'; sed 's/^/  - /'; } > user-data
+        $(cat "$top/tests/drills/seed-host-key.sh")
         printf 'version: 2\nethernets:\n  lan:\n    match: {name: \"e*\"}\n    addresses: [$a/24]\n    routes: [{to: default, via: ${a%.*}.1}]\n    nameservers: {addresses: [${a%.*}.1]}\n' > network-config
         xorriso -as mkisofs -quiet -output ../seed-$n.iso -volid cidata -joliet -rock user-data meta-data network-config
         virt-install --connect qemu:///system --name $N-$n --memory ${MB[$n]} --vcpus ${CPUS[$n]} --cpu host-passthrough --osinfo linux2022 --graphics none \
@@ -145,7 +146,7 @@ adopt() {       # NAME APPS: the node written into the fleet file (its plain dis
     network: { dhcp: false, address: ${IP[$m]}/24, gateway: ${IP[$m]%.*}.1 }
     quiet: [disk-plain]
 YAML
-    k "$n" adopt "$n/fleet.yaml" "$m" --as "root@${IP[$m]}" --new-host-key > "$LOGS/add-$m.log" 2>&1 </dev/null
+    k "$n" adopt "$n/fleet.yaml" "$m" --as "root@${IP[$m]}" --new-host-key --fingerprint "$(vh "cat $D/seed-$m/fingerprint")" > "$LOGS/add-$m.log" 2>&1 </dev/null
     check $? "$n: the node $m is adopted"; }
 
 images() {      # what quince has and medlar will need
@@ -184,7 +185,7 @@ by_control() {  # NETWORK MACHINE...: applied by the network's control node, as 
 
 t_networks() {
     local n; for n in north south; do init $n $n.internal
-        k $n adopt $n/fleet.yaml "${MASTER[$n]}" --as "root@${IP[${MASTER[$n]}]}" > "$LOGS/adopt-${MASTER[$n]}.log" 2>&1 </dev/null
+        k $n adopt $n/fleet.yaml "${MASTER[$n]}" --as "root@${IP[${MASTER[$n]}]}" --fingerprint "$(vh "cat $D/seed-${MASTER[$n]}/fingerprint")" > "$LOGS/adopt-${MASTER[$n]}.log" 2>&1 </dev/null
         check $? "$n: the master ${MASTER[$n]} is adopted"; done
     adopt quince "mesh, reverse-proxy, cloud, paste, control"; images; adopt medlar "mesh, reverse-proxy, cloud, paste, control"
     control north; control south; }

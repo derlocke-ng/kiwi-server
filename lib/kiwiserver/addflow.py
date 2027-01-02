@@ -258,8 +258,10 @@ def command(form, v, kind=""):
     if form == "stick":
         return ["take-in", "{fleet}", address, "--code", t("code"), "--name", name] + apps + gateway + at_boot, "Adopting the machine at %s…" % address
     if form == "debian":
-        return (["add", "{fleet}", "node", name, "--take-over", "%s@%s" % (t("login") or "root", address), "--password-stdin"] + apps
-                + (["--arch", _BOARD.ARCH] if kind == "board" else []) + plain + gateway + at_boot), "Adopting %s at %s…" % (name, address)
+        # (without a name the command takes the one of an earlier try at this address, or the next free one)
+        return (["add", "{fleet}", "node"] + ([name] if name else []) + ["--take-over", "%s@%s" % (t("login") or "root", address), "--password-stdin"] + apps
+                + (["--arch", _BOARD.ARCH] if kind == "board" else []) + plain + gateway + at_boot
+                + (["--fingerprint", t("fingerprint")] if t("fingerprint") else [])), "Adopting %s at %s…" % (name or "the machine", address)
     if form in ("media", "board"):
         return (["add", "{fleet}", "node", name, "--home"] + apps
                 + (["--target", _BOARD.NAME, "--board", t("board").lower()] + board if form == "board" else ["--target", t("target") or systems.DEFAULT])

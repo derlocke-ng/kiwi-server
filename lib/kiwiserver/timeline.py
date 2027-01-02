@@ -25,7 +25,7 @@ VERBS = {"admin-login": "Admin login changed", "peer-remove": "Removed a VPN pee
          "vps-revert": "Put back a server snapshot of", "vps-rescue": "Switched the rescue system of", "rotate": "Rotated the SSH keys", "setup": "Set up", "build": "Made the install media", "desk-build": "Made the install media", "desk-joined": "Removed the one-time VPN key of",
          "restore": "Restored data", "unlock": "Unlocked", "remove": "Removed", "remove-erase": "Erased and removed", "rotate-seed": "Rotated the service secrets",
          "tell-test": "Sent a test notification", "start-new": "Backed up without restoring", "start-anyway": "Started without all of its data on", "backup-to": "Set where backups go:", "prune": "Removed old backups",
-         "doctor": "Checked the tools of the control node", "adopt": "Adopted", "service": "Restarted, stopped or started a container, or chose its image",
+         "doctor": "Checked the tools of the control node", "adopt": "Adopted", "adopt-debian": "Adopted", "service": "Restarted, stopped or started a container, or chose its image",
          "reboot": "Rebooted", "poweroff": "Powered off", "firmware": "Installed firmware updates",
          "firmware-now": "Installed firmware updates and rebooted", "wake": "Powered on", "move": "Moved an app", "move-gone": "Moved an app from an unreachable machine", "switch": "Switched over to a warm standby",
          "switch-gone": "Started an app on its warm standby",
@@ -53,9 +53,19 @@ FAILED = {"admin-login": "Admin login unchanged", "peer-remove": "VPN peer remov
           "vps-revert": "Server snapshot not put back", "vps-rescue": "Rescue system not switched", "reboot": "Reboot failed",
           "self-unlock-on": "Self-unlock not on", "self-unlock-off": "Self-unlock still on",
           "handover": "Hand-over failed", "remove-erase": "Erase not finished", "build": "Install media failed", "desk-build": "Install media failed", "desk-joined": "One-time VPN key still there", "firmware": "Firmware update failed",
-          "firmware-now": "Firmware update failed", "netboot": "Reinstall failed", "card": "SD card not written"}
+          "firmware-now": "Firmware update failed", "netboot": "Reinstall failed", "card": "SD card not written",
+          "adopt": "Adoption failed", "adopt-debian": "Adoption failed", "remove": "Not removed", "wake": "Power on failed", "poweroff": "Power off failed",
+          "nbde-tang": "Network unlock not set up", "nbde-bind": "Disk unlock not updated", "at-boot": "At boot not set",
+          "unlock-away": "Unlock away not set", "unlock-pause": "Automatic unlock not changed",
+          "ring-on": "Tang server not turned on", "ring-off": "Tang server not turned off",
+          "ring-public": "Tang server not made public", "ring-private": "Public access not ended",
+          "tell-test": "Test notification not sent", "mtu": "MTU not measured", "mtu-write": "MTU not written",
+          "start-new": "Backup failed", "start-anyway": "Start failed", "backup-to": "Backup server not set", "prune": "Old backups not removed",
+          "vps-restart": "Server restart failed", "vps-snapshot": "Server snapshot failed", "ai-load": "Model not loaded",
+          "erase": "Erase not finished", "export": "Export failed", "boot-keys": "Boot SSH keys not written", "service": "Container action failed",
+          "status": "Check failed", "watch": "Check failed", "check": "Name check failed", "plan": "Preview failed", "doctor": "Tool check failed"}
 # while it runs or waits (the control page's words since 2.200)
-DOING = {"admin-login": "Changing admin login", "peer-remove": "Removing a VPN peer from", "status": "Checking", "plan": "Previewing", "apply": "Applying to", "check": "Checking the names",
+DOING = {"admin-login": "Changing admin login", "peer-remove": "Removing a VPN peer from", "status": "Checking", "plan": "Previewing", "apply": "Applying to", "check": "Checking the names", "adopt": "Adopting", "adopt-debian": "Adopting",
         "backup": "Backing up the network", "watch": "Checking for rebooted masters", "save": "Backing up",
         "update": "Updating the network", "self-update": "Updating the control node first",
         "vps-restart": "Restarting at its hosting provider:", "vps-snapshot": "Taking a server snapshot of",
@@ -186,6 +196,8 @@ def _logged(e):
         who = "%s (%s)" % (who, e["address"]) if who else "From %s" % e["address"]
     said = None if a in VERBS else auditwords.said(e)
     what, detail = said["title"] if said else VERBS.get(a, a[:1].upper() + a[1:]), str(e.get("error") or "")[:200]
+    if a == "unlock" and e.get("pc_unlock"):
+        what = "Requested disk unlock"
     info = (said or {}).get("info") or ""
     if auditwords.link_outcome(e):
         detail = said["line"]
@@ -303,7 +315,8 @@ def _job(j):
         a = "netboot-cancel"
     when = j.get("started") or j.get("id") or ""
     doing = (j.get("state") or "") in ("running", "waiting")
-    return {"time": when, "ts": _ts(when), "what": (DOING if doing else VERBS).get(a, a), "who": str(j.get("person") or "") or person(j.get("user")),
+    what = "Requested disk unlock" if a == "unlock" and j.get("pc_unlock") else (DOING if doing else VERBS).get(a, a)
+    return {"time": when, "ts": _ts(when), "what": what, "who": str(j.get("person") or "") or person(j.get("user")),
             "device": str(j.get("user") or "") if j.get("person") else "",
             "kind": KIND_OF.get(a, "task"), "state": j.get("state") or "", "detail": "", "job": j.get("id") or "",
             "source": "control", "action": a, "hosts": _machines(j.get("hosts"))}

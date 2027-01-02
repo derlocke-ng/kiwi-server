@@ -793,6 +793,28 @@ class CommandTest(unittest.TestCase):
         self.assertIn("Forgejo has not ended their access: It does not run", self.err)
         self.assertEqual(self.apps.did, [])
 
+    def test_somebody_else_has_the_name_by_now(self):
+        """Carla's account was deleted in the middle of her offboarding and another person got the name: Retry gave the NEW person's files,
+        calendar and address book to who takes over, and Carla's stayed (a lab with Nextcloud, 2 Jan 2027)."""
+        new = "77777777-7777-4777-8777-777777777777"
+        self.network("accounts", "cloud", "git", "paperless")
+        self.names, self.earlier = dict(IDS, carla=new), [CARLA]
+        self.apps = Apps()
+        self.apps.cloud[new] = {"id": new, "name": "carla", "on": True, "files": {1, 2}, "calendars": {9}, "books": {}}
+        self.kiwi("handover", "carla", "cloud@fig", "ben", rc=1)        # typed by the name: which of the two?
+        for words in ("2 accounts had the name carla", "carla/%s (there now)" % new, "carla/%s (deleted 2026-12-30)" % CARLA):
+            self.assertIn(words, self.err)
+        self.assertEqual(self.apps.did, [])
+        self.assertEqual([x["has"] for x in self.kiwi("handover", "carla")["apps"]], ["2 files, 1 calendar"])      # (the page, before anything begins: who is there)
+        self.assertEqual([x["has"].split(",")[0] for x in self.kiwi("handover", "carla/" + CARLA)["apps"]], ["212 files", "2 repositories", "38 documents"])
+        for app in handover.GIVES:
+            self.assertTrue(self.kiwi("handover", "carla/" + CARLA, app + "@fig", "ben")["came"], app)
+        self.assertEqual((self.apps.cloud[new]["files"], self.apps.cloud[new]["calendars"], self.apps.cloud[new]["on"]), ({1, 2}, {9}, True))
+        self.assertEqual((len(self.apps.cloud[BEN]["files"]), self.apps.docs_of("ben"), self.apps.on("cloud")), (212, 38, False))
+        for who, why in (("carla/" + CARLA[:8], "not the id of an account"), ("carla/", "not the id of an account")):
+            self.kiwi("handover", who, "cloud@fig", "ben", rc=1)
+            self.assertIn(why, self.err)
+
     def test_with_an_account_that_goes_on_only_the_things_go(self):
         self.apps, self.away = Apps(), ["anna"]
         self.network("accounts", "cloud", "git", "paperless")
@@ -1554,7 +1576,7 @@ class StepsTest(Base):
         self.assertEqual(code, 200, v)
         rec = v["record"]
         self.assertEqual([(s["key"], s["to"], s["why"]) for s in rec["steps"] if s["key"].startswith("over")], [("over:cloud@fig", "anna", "To anna: 212 files")])
-        self.assertEqual([(j["action"], j["hosts"], j["module"], j["at"]) for j in self.jobs.values()], [("handover", ["fig"], "cloud", "carla>anna")])
+        self.assertEqual([(j["action"], j["hosts"], j["module"], j["at"]) for j in self.jobs.values()], [("handover", ["fig"], "cloud", "carla/%s>anna" % CARLA)])
         self.assertEqual(self.states()["account"], "ok")
         self.jobs["j1"]["state"], self.log = "failed", ":: x\nerror: core@192.168.1.30: still there: 3 files\n"
         s = self.over()
@@ -1565,7 +1587,7 @@ class StepsTest(Base):
         self.assertEqual(self.call("annas-pixel", {"key": "over:cloud@fig", "what": "retry"})[0], 200)
         self.jobs["j2"]["state"] = "failed"
         self.over()
-        self.assertEqual((self.jobs["j3"]["action"], self.jobs["j3"]["at"]), ("handover", "carla>anna"))
+        self.assertEqual((self.jobs["j3"]["action"], self.jobs["j3"]["at"]), ("handover", "carla/%s>anna" % CARLA))
         self.jobs.pop("j3")                         # the control node restarted in the middle of it: once more, it goes on with what is left
         self.over()
         self.assertEqual([j["action"] for j in self.jobs.values()], ["handover", "rotate", "handover"])
@@ -1574,6 +1596,16 @@ class StepsTest(Base):
         page = self.ask("/accounts/offboard/carla")[1]      # (what was found there, not what was to go there)
         self.assertIn("anna has it: 214 files, 1 calendar", page)
         self.assertNotIn("212 files", page)
+
+    def test_a_record_without_the_accounts_id_moves_nothing(self):
+        """Never by the name then: somebody else may have it."""
+        self.confirmed()
+        self.dead.add("disable")                        # (nothing starts yet)
+        self.call("annas-pixel", {"rotate": [], "over": {"cloud@fig": "anna"}})
+        o = offboard.Offboarding(self.c)
+        o._step("carla", "account", state="ok", pid="")
+        s = self.over()
+        self.assertEqual((s["state"], s["error"], self.jobs), ("failed", "This offboarding has no account ID on record: hand it over in the app", {}))
 
     def test_no_word_of_a_success_that_brought_nothing(self):
         self.confirmed()
@@ -1592,7 +1624,7 @@ class StepsTest(Base):
         self.assertEqual((code, self.states()["account"], self.jobs), (200, "failed", {}))
         self.dead.clear()
         self.assertEqual(self.call("annas-pixel", {"key": "account", "what": "retry"})[0], 200)
-        self.assertEqual((self.states()["account"], [j["at"] for j in self.jobs.values()]), ("ok", ["carla>anna"]))
+        self.assertEqual((self.states()["account"], [j["at"] for j in self.jobs.values()]), ("ok", ["carla/%s>anna" % CARLA]))
 
     def test_skip(self):
         self.confirmed()
@@ -1608,10 +1640,11 @@ class StepsTest(Base):
             self.assertEqual(code, 409 if code == 409 else 400, over)
         self.assertEqual(self.call("annas-pixel", {"rotate": [], "over": ["cloud@fig"]})[0], 400)
         self.assertEqual((self.asked, self.jobs, offboard.Offboarding(self.c).under_way()), ([], {}, []))
-        for at, hosts, module in (("carla", ["fig"], "cloud"), ("carla>", ["fig"], "cloud"), ("carla>a b", ["fig"], "cloud"), ("carla>anna", [], "cloud"), ("carla>anna", ["fig"], "")):
+        for at, hosts, module in (("carla", ["fig"], "cloud"), ("carla>", ["fig"], "cloud"), ("carla/->a b", ["fig"], "cloud"), ("carla/->anna", [], "cloud"), ("carla/->anna", ["fig"], ""),
+                                  ("carla>anna", ["fig"], "cloud"), ("carla/x>anna", ["fig"], "cloud")):         # (whose, by the name alone: nobody knows)
             with self.assertRaises(KiwiError):
                 self.c.argv("handover", hosts, at=at, module=module)
-        self.assertEqual(self.c.argv("handover", ["fig"], at="carla>anna", module="cloud")[-4:], ["handover", "carla", "cloud@fig", "anna"])
+        self.assertEqual(self.c.argv("handover", ["fig"], at="carla/%s>anna" % CARLA, module="cloud")[-4:], ["handover", "carla/" + CARLA, "cloud@fig", "anna"])
 
     def test_apps_that_do_not_answer_stay_in_the_record(self):
         self.confirmed()
@@ -1632,8 +1665,10 @@ class StepsTest(Base):
         # Retry asks it again: silent still, then it says what is there, and a person says who takes over
         code, v = self.call("annas-pixel", {"key": "over:cloud@fig", "what": "retry"})
         self.assertEqual((code, self.states()["over:cloud@fig"], len(self.jobs)), (200, "failed", 1))
-        self.c.handover_look = lambda name: [dict(x) for x in self.look]
+        whose = []
+        self.c.handover_look = lambda name: whose.append(name) or [dict(x) for x in self.look]
         self.assertEqual(self.call("annas-pixel", {"key": "over:cloud@fig", "what": "retry"})[0], 200)
+        self.assertEqual(whose, ["carla/" + CARLA])
         page = self.ask("/accounts/offboard/carla")[1]
         for words in ("not handed over yet", "212 files", 'name="to"', ">Hand over<", '/accounts/offboard/carla/give'):
             self.assertIn(words, page)
@@ -1641,7 +1676,7 @@ class StepsTest(Base):
         self.jobs["j1"]["state"] = "failed"
         code, v = self.call("annas-pixel", {"key": "over:cloud@fig", "what": "give", "to": "anna"})
         s = next(s for s in v["record"]["steps"] if s["key"] == "over:cloud@fig")
-        self.assertEqual((s["state"], s["to"], s["why"], "people" in s, self.jobs["j2"]["at"]), ("running", "anna", "To anna: 212 files", False, "carla>anna"))
+        self.assertEqual((s["state"], s["to"], s["why"], "people" in s, self.jobs["j2"]["at"]), ("running", "anna", "To anna: 212 files", False, "carla/%s>anna" % CARLA))
         self.assertEqual(self.call("annas-pixel", {"key": "over:cloud@fig", "what": "give", "to": "ben"})[0], 400)
 
     def test_an_app_that_was_silent_and_has_nothing_is_done(self):
@@ -1698,11 +1733,11 @@ class StepsTest(Base):
         # every app's user is off before the first of them hands over, however long that takes
         self.assertEqual([(s["key"], s["to"], s["why"]) for s in v["record"]["steps"] if s["key"].startswith(("over", "off"))],
                          [("off:cloud@fig", "-", "User carla: disabled"), ("off:git@fig", "-", "User carla: disabled"), ("over:cloud@fig", "ben", "To ben: 212 files")])
-        self.assertEqual(self.jobs["j1"]["at"], "carla>-")
+        self.assertEqual(self.jobs["j1"]["at"], "carla/->-")           # (nobody's account)
         self.jobs["j1"]["state"] = "failed"             # Nextcloud's was not: nothing is handed over there, and that cannot be left out alone
         o = offboard.Offboarding(self.c)
         o.tick()
-        self.assertEqual([(j["at"], j["module"]) for j in self.jobs.values()], [("carla>-", "cloud"), ("carla>-", "git")])
+        self.assertEqual([(j["at"], j["module"]) for j in self.jobs.values()], [("carla/->-", "cloud"), ("carla/->-", "git")])
         self.jobs["j2"]["state"] = "ok"
         o.tick()
         self.assertEqual((len(self.jobs), self.states()["over:cloud@fig"]), (2, "waiting"))
@@ -1711,7 +1746,7 @@ class StepsTest(Base):
         self.call("annas-pixel", {"key": "off:cloud@fig", "what": "retry"})
         self.jobs["j3"]["state"] = "ok"
         o.tick()
-        self.assertEqual(self.jobs["j4"]["at"], "carla>ben")
+        self.assertEqual(self.jobs["j4"]["at"], "carla/->ben")
 
     def test_without_accounts_a_silent_app_has_all_three_answers_later(self):
         for to, steps in (("ben", {"off:cloud@fig": "running", "over:cloud@fig": "waiting"}), ("-", {"off:cloud@fig": "running"}), ("", {"over:cloud@fig": "skipped"})):

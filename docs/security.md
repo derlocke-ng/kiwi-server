@@ -39,6 +39,14 @@ same LAN when **Boot SSH** is on and only one reply is required. Kiwi keeps Boot
 node, for *On demand* and *Planned restarts*, and where a Tang server is not on the machine's own LAN. You can turn it on for any encrypted server in **Disk unlock**.
 If the machine shows *Waiting for unlock*, press **Unlock disk** on its page.
 
+On a PC or laptop with Kiwi Agent 79 or later, an admin can turn on **Boot SSH** under **Settings → Disk**.
+It is off by default. It works at home over a network cable.
+Press **Unlock disk** to try Tang first.
+If the PC still waits after 20 seconds, the control node sends its LUKS password over SSH.
+Without a Tang server it tries SSH straight away.
+Its SSH host key lies on the boot partition, which is not encrypted.
+Somebody who had the PC in their hands can copy that key and pass for the PC on your network, so press **Unlock disk** only for a PC that you switched on a moment ago.
+
 On a machine with a TPM 2.0, choose **⋮ → Reboot with self-unlock…** for one reboot. For updates, use
 **Settings → Disk unlock → Self-unlock for updates**. Anyone who has the machine while [Self-unlock](security-reference.md#self-unlock)
 is on can read its disk and keep the key.

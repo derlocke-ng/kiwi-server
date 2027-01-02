@@ -207,6 +207,14 @@ class TestNames(unittest.TestCase):
         with mock.patch.object(api, "call", return_value=(404, {"error": "no key"})):
             self.assertEqual(self.raised(api.opening, "/api/spare/store", "KEY", "abc"), "no-opening-key")
 
+    def test_host_key_new(self):
+        from kiwiserver import adopt
+        self.assertEqual(self.raised(adopt._question, [("host " + KEY, "SHA256:abc (ED25519)")], False), "host-key-new")
+
+    def test_fingerprint_missing(self):
+        from kiwiserver import joinlogin
+        self.assertEqual(self.raised(joinlogin.check_fingerprint, "pixel", "Z57F-NARR-GFIG-QW7R", ""), "fingerprint-missing")
+
     def test_not_yours(self):
         """Not me for a device that did not join by that person's login."""
         self.assertEqual(self.raised(self.joins().not_me, "pixel", "laptop", True, "mira", False), "not-yours")

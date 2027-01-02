@@ -31,8 +31,11 @@ from .util import KiwiError, NamedError
 # ServerAlive: a machine switched off while a connection to it is open (a kept one above all,
 # _reused) is noticed within half a minute; without it a call through that connection waited
 # forever, and the control page stayed on "Checking your machines…" (lemonaide, 1 Dec 2026).
-SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ControlMaster=no", "-o", "ControlPath=none",
-            "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]
+ALIVE = ["-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]
+# A takeover's script changes the network of its machine: a switch port or a board may say nothing for longer than half a minute then, and the
+# session has to outlive that. Two minutes.
+ALIVE_TAKEOVER = ["-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=12"]
+SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ControlMaster=no", "-o", "ControlPath=none"] + ALIVE
 KNOWN_HOSTS = ""   # the fleet's own known_hosts (secrets/known_hosts): set by configure()
 IDENTITIES = []    # private keys of the fleet's admin.ssh_keys that exist next to their .pub
 CERTIFICATES = []  # and what says who uses them (sshca.own_certificate): the machines' sshd log its name
@@ -84,8 +87,9 @@ def setup_opts(tgt):
     return _only_known(path)
 
 
-def _only_known(path):
-    return ["-o", "HostKeyAlias=kiwi-setup", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
+def _only_known(path, alias="kiwi-setup"):
+    return ["-o", "HostKeyAlias=" + alias, "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
+            "-o", "KnownHostsCommand=none", "-o", "VerifyHostKeyDNS=no",
             "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UserKnownHostsFile=%s" % path]
 
 
@@ -238,7 +242,7 @@ def proves(tgt, key, timeout=30):
     with tempfile.TemporaryDirectory(prefix="kiwi-key-") as work:
         path = os.path.join(work, "known_hosts")
         util.write_text(path, "kiwi-setup %s\n" % key, 0o600)
-        only = _only_known(path) + ["-o", "KnownHostsCommand=none", "-o", "VerifyHostKeyDNS=no"]       # (in front: ssh takes the first)
+        only = _only_known(path)       # (in front: ssh takes the first)
         try:
             return subprocess.run(["ssh"] + only + ssh_opts(tgt=tgt) + [tgt, "true"], capture_output=True, timeout=timeout).returncode == 0
         except (FileNotFoundError, subprocess.TimeoutExpired):
@@ -699,6 +703,31 @@ def _certified(tgt):
 
 _KIND = {"ssh-ed25519": "ed25519", "ssh-rsa": "rsa", "ecdsa-sha2-nistp256": "ecdsa", "ecdsa-sha2-nistp384": "ecdsa",
          "ecdsa-sha2-nistp521": "ecdsa"}       # a known_hosts key type: what ssh-keyscan -t calls it
+
+
+def host_keys(host, port, runner=subprocess.run, timeout=15, jump=""):
+    """Read public keys only. A lab jump host can reach machines on its private network."""
+    cmd = ["ssh-keyscan", "-p", str(port), "-t", "ed25519,ecdsa,rsa", "--", host]
+    if jump:
+        *before, last = jump.split(",")     # as ProxyJump takes them: [user@]host[:port], several with a comma
+        if not last.startswith("ssh://") and re.search(r"(^|@)(\[[^]]*\]|[^:\[\]]*):\d+$", last):
+            last = "ssh://" + last
+        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ControlPath=none"] + (["-J", ",".join(before)] if before else []) + ["--", last, shlex.join(cmd)]
+    r = runner(cmd, capture_output=True, text=True, timeout=timeout)
+    lines = [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip() and not ln.startswith("#")]
+    return fingerprints(lines, runner, timeout)
+
+
+def fingerprints(lines, runner=subprocess.run, timeout=15):
+    """Known hosts lines paired with the fingerprint ssh-keygen shows, Ed25519 first."""
+    out = []
+    for line in lines:
+        f = runner(["ssh-keygen", "-l", "-E", "sha256", "-f", "-"], input=line + "\n", capture_output=True, text=True, timeout=timeout)
+        got = re.search(r"(SHA256:[A-Za-z0-9+/=]+).*\((\w+)\)", f.stdout or "")
+        if got:
+            out.append((line, "%s (%s)" % (got.group(1), got.group(2))))
+    order = ("(ED25519)", "(ECDSA)", "(RSA)")             # (the one a provider shows first, as a rule)
+    return sorted(out, key=lambda x: next((i for i, t in enumerate(order) if x[1].endswith(t)), len(order)))
 
 
 def _key_blobs(lines):

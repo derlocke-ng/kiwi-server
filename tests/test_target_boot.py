@@ -1,4 +1,5 @@
 """The boot system and the system disk, including where install settings and the running disk differ."""
+import hashlib
 import os
 import sys
 import tempfile
@@ -33,6 +34,79 @@ class TargetBoot(unittest.TestCase):
     def forwarded(self, name):
         return self.host(name, unlock={"ssh": True, "rings": ["home", "house"], "ssh_from": ["192.0.2.0/24", "10.0.0.0/8"],
                                        "via": {"home": "http://127.0.0.1:7555", "house": "http://127.0.0.1:7556"}})
+
+    def test_rendered_boot_files(self):
+        # SHA-256 of the rendered files from c5e1f7369c6f8c7c9c29a3058cfcd7125f3981e8.
+        from kiwiserver.targets.debian import initramfs
+
+        before = {
+            "dropbear": {
+                "direct": "d5bd58df740b66f34c0c11a13a2f7f3f94043ab6f04f742ccda9647e099818ce",
+                "direct-keys": "cfd0820a808f223b492fb4f5f1e820cd7a4ed8f09287cbcf0e48bd6ce526037a",
+                "forwarded": "f6e58e1d62bbd836df299fba62fe4759d0ee3841d6a53fecffa6b6194886a2ce",
+                "forwarded-keys": "3591de091d3e24e6e72329e7cd2c971227a5f976b6b0fe2a9676ec62b5c240a1",
+                "remove": "c9b1168514d12bdaecfd8756b76cac6ff07a7f33e0da0917f4c17c3065c5f720",
+                "network": "cbcfe1594e3fa38bd61e5c164051b3a0e9d023fc736babcc44a54740529b681c",
+                "tpm": "73cedba2acdbede83a0c54678bb28664bb8262325c5507d1cf6b6fa7a6834153",
+            },
+            "sshd": {
+                "direct": "da7ba882161f6c904cae30c80fa0f66db8fef9b3f8ec2e37923999920bfc066f",
+                "direct-keys": "94c95bfdedd40d8ae92cf80076c327857a3b569df8a40477969ccefa8e146a01",
+                "forwarded": "15267897669cb44181544bd20fe84c1b81dcd1242c7dc48a22768ed17554e94b",
+                "forwarded-keys": "803b5405bf4d1214e262b8c17bbdcc4bef0ce754a72ce5cbb955c348b14ea77f",
+                "remove": "6cdb6e737224aa3ec8e6f00bc8424cf8f6797331bde50aef081988c2829b9d07",
+            },
+        }
+        for name in DROPBEAR + OPENSSH:
+            boot = targets.get(name).boot
+            files = {}
+            for mode, host in (("direct", self.host(name)), ("forwarded", self.forwarded(name))):
+                relay = [] if mode == "direct" else [("pear", "192.0.2.1", 22, "10.0.0.1", 60001, boot.SSH_PORT)]
+                with mock.patch.object(unlock.bootrelay, "participants", return_value={"fig": 60001} if relay else {}), \
+                        mock.patch.object(unlock.bootrelay, "known_hosts", return_value="pear " + KEY + "\n"):
+                    files[mode] = boot.prepare(host, relay)
+                files[mode + "-keys"] = "\n".join(unlock.authorized_lines(host, controllers={"pixel": KEY + " phone"})) + "\n"
+            with mock.patch.object(unlock.remote, "run", return_value=b"") as run:
+                boot.remove(host, "t", None)
+                files["remove"] = run.call_args.args[1]
+            if name in DROPBEAR:
+                files.update(network=initramfs.PREPARE_DEBIAN, tpm=boot.self_unlock())
+            self.assertEqual({k: hashlib.sha256(v.encode()).hexdigest() for k, v in files.items()}, before[boot.SERVER], name)
+
+    def test_away_boot_files(self):
+        from kiwiserver import awayboot
+        self.assertEqual(hashlib.sha256(awayboot.PLAIN_LOOP.encode()).hexdigest(),
+                         "43615ce4e86ed8625e4b51b9cb4a100d569c2da788b5034f6ce1d4044a221577")
+        self.assertEqual(awayboot.SUM, "7d19001d127600cb")
+
+    def test_private_host_key_and_port_without_forwarding(self):
+        from kiwiserver.targets import _bootssh
+        self.assertEqual(_bootssh.dropbear_options(2222, "/keys/host"), "-p 2222 -s -j -k -T 3 -I 600 -r /keys/host")
+        lines = _bootssh.sshd_config("/keys/public", port=2222, host_key="/keys/host").splitlines()
+        for option in ("Port 2222", "HostKey /keys/host", "AuthorizedKeysFile /keys/public", "AllowTcpForwarding no",
+                       "DisableForwarding yes", "PermitTTY no", "AllowUsers root"):
+            self.assertIn(option, lines)
+        with self.assertRaises(ValueError):
+            _bootssh.boot_unlock("/dev/disk;exit")
+
+    def test_ssh_paths_stay_in_one_setting(self):
+        from kiwiserver.targets import _bootssh
+        for path in ("/keys/a b", "/keys/a\nPort 22", "/keys/../file"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                _bootssh.sshd_config(path)
+            with self.subTest(host=path), self.assertRaises(ValueError):
+                _bootssh.sshd_config("/keys/public", host_key=path)
+        with self.assertRaises(ValueError):
+            _bootssh.boot_unlock("/dev/../etc/shadow")
+
+    def test_command_paths_are_part_of_the_image(self):
+        from kiwiserver.targets import _bootssh
+        line = _bootssh.dropbear_controller(KEY, crypttab="/test/crypttab")
+        self.assertEqual(line.count("/test/crypttab"), 2)
+        self.assertNotIn("/cryptroot/crypttab", line)
+        self.assertIn("exec /test/unlock;;", _bootssh.openssh_controller(KEY, unlock="/test/unlock"))
+        with self.assertRaises(ValueError):
+            _bootssh.openssh_controller(KEY, unlock="/test/unlock; sh")
 
     def test_servers_and_ports_come_from_the_folder(self):
         for name in DROPBEAR + OPENSSH:

@@ -9,7 +9,7 @@ import time
 from unittest import mock
 
 import test_kiwiserver as t
-from kiwiserver import bootrelay, cli, control, fleetstate, tangkeys, unlock, util
+from kiwiserver import bootrelay, cli, config, control, fleetstate, tangkeys, unlock, util
 
 
 class TestUnlockToo(t.Base):
@@ -703,6 +703,63 @@ class TestUnlockToo(t.Base):
                 self.assertFalse(cli._sends_password(self.f.hosts["lime"]))
                 with mock.patch.object(unlock, "_boot_ssh_out", return_value=True):         # (on again in the settings, and no apply yet)
                     self.assertFalse(cli._sends_password(self.f.hosts["pear"]))
+
+    def at_home(self, answers=True, job=True):
+        """A computer that is joined to the control node (which answers or not), no job of the control node itself."""
+        from kiwiserver import controlsync
+        os.environ.pop("KIWI_CONTROL_JOB", None)
+        silent = util.NamedError("control-node-silent", "the control node does not answer")
+        self.enterContext(mock.patch.object(controlsync, "remote_of", return_value={"url": "https://control.home"}))
+        self.enterContext(mock.patch.object(controlsync, "api_for", side_effect=None if answers else silent))
+        self.enterContext(mock.patch.object(unlock, "_boot_key_of", return_value="key"))
+        return self.enterContext(mock.patch.object(controlsync, "run_api", return_value=job))
+
+    def test_a_computers_reboot_is_the_control_nodes_job(self):
+        """Kiwi Server rebooted a single machine itself, so nobody sent its LUKS password afterwards (1 Jan 2027)."""
+        ran = self.at_home()
+        with mock.patch("kiwiserver.power.run") as here, contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.cmd_power(self.parser.parse_args(["power", self.f.path, "pear", "restart", "--yes"]))
+            self.assertEqual((ran.call_args.args[2:4], ran.call_args.kwargs), (("reboot", ["pear"]), {"at": "", "bare": True, "away": ""}))
+            self.assertIn("the control node sends it.", out.getvalue())
+            cli.cmd_power(self.parser.parse_args(["power", self.f.path, "pear", "restart", "--yes", "--no-unlock"]))
+            self.assertEqual(ran.call_args.kwargs["at"], "no-unlock")
+            here.assert_not_called()
+            # named by its address, switched off, or the control node's own machine: from here, as before
+            ran.reset_mock()
+            for words in (["pear", "restart", "--yes", "--ssh", "core@192.168.3.4"], ["pear", "off", "--yes"], ["lime", "restart", "--yes"]):
+                cli.cmd_power(self.parser.parse_args(["power", self.f.path, *words]))
+            self.assertEqual(here.call_count, 3)
+            ran.assert_not_called()
+
+    def test_a_computer_reboots_by_itself_while_the_control_node_is_silent(self):
+        ran, err = self.at_home(answers=False), io.StringIO()
+        with mock.patch("kiwiserver.power.run") as here, contextlib.redirect_stderr(err):
+            cli.cmd_power(self.parser.parse_args(["power", self.f.path, "pear", "restart", "--yes"]))
+        here.assert_called_once()
+        ran.assert_not_called()
+        self.assertIn("pear is rebooted from here: the control node does not answer. Use Unlock disk afterwards", err.getvalue())
+
+    def test_a_master_that_goes_is_not_rebooted_again(self):
+        """This computer's way to the control node goes with it: the job's end is not heard here, and "run this again" would reboot it twice."""
+        ran = self.at_home()
+        with mock.patch.object(type(self.f), "masters", return_value=[self.f.hosts["pear"]]), mock.patch.object(config.Fleet, "masters", lambda f: [f.hosts["pear"]]):
+            self.power("pear", "restart", "--yes")
+        self.assertEqual(ran.call_args.kwargs["away"], "pear was told to reboot: do not send it again.")
+
+    def test_a_reboot_the_control_node_refuses_is_not_done_here(self):
+        self.at_home(job=False)
+        with mock.patch("kiwiserver.power.run") as here, self.assertRaises(SystemExit):
+            cli.cmd_power(self.parser.parse_args(["power", self.f.path, "pear", "restart", "--yes"]))
+        here.assert_not_called()
+
+    def test_the_question_for_several_names_only_whom_nobody_unlocks(self):
+        self.at_home()
+        said = json.loads(self.power("pear", "fig", "restart", "--porcelain"))["what"][0]
+        self.assertNotIn("LUKS password needed", said)
+        with mock.patch.object(unlock, "_boot_key_of", lambda h: "key" if h.name == "fig" else ""):
+            said = json.loads(self.power("pear", "fig", "restart", "--porcelain"))["what"][0]
+        self.assertIn("LUKS password needed after the reboot: pear.", said)
+        self.assertIn("pear, fig", json.loads(self.power("pear", "fig", "restart", "--porcelain", "--no-unlock"))["what"][0].split("reboot: ")[1])
 
     def several(self, send, run=None):
         careful = cli.carefulmod

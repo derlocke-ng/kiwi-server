@@ -180,7 +180,7 @@ def ring_gaps(data):
     return out
 
 
-def desk_settings(block, managed=None, tunnel=None, choice=None, rings=None, network_rings=(), apps=None, auto=None):
+def desk_settings(block, managed=None, tunnel=None, choice=None, rings=None, network_rings=(), apps=None, auto=None, boot_ssh=None):
     """A desktop's block with its settings changed (None: left as it is), checked: what goes through the VPN is the
     network's to set on a managed desktop only (`tunnel`: full unless said, split or off; `choice`: its person may change
     it between full and split, off unless said), its person's own on any other (clientagent.killswitch_masters); its rings are the network's; `apps` the Flatpak ids a managed
@@ -231,23 +231,31 @@ def desk_settings(block, managed=None, tunnel=None, choice=None, rings=None, net
             b["apps"] = ids
         else:
             b.pop("apps", None)
-    if rings is not None:
+    if boot_ssh is not None or rings is not None:
         from . import config
-        if why := config.repeated_tang(rings):
-            raise KiwiError(why)
-        bad = [r for r in rings if r not in network_rings]
-        if bad:
-            raise KiwiError("no Tang server called %s in this network" % ", ".join(bad))
-        u = dict(config.disk_unlock(b["unlock"])) if isinstance(b.get("unlock"), dict) else {}
-        if rings:
-            u["rings"] = [r for r in network_rings if r in rings]
+        u = dict(b["unlock"]) if isinstance(b.get("unlock"), dict) else {}
+        if boot_ssh is not None:
+            if not isinstance(boot_ssh, bool):
+                raise KiwiError("Switch Boot SSH on or off.")
+            if boot_ssh:
+                u["ssh"] = True
+            else:
+                u.pop("ssh", None)
+        if rings is not None:
+            if why := config.repeated_tang(rings):
+                raise KiwiError(why)
+            bad = [r for r in rings if r not in network_rings]
+            if bad:
+                raise KiwiError("no Tang server called %s in this network" % ", ".join(bad))
+            u = dict(config.disk_unlock(u))
+            if rings:
+                u["rings"] = [r for r in network_rings if r in rings]
+            else:
+                u.pop("rings", None)
+        if u:
             b["unlock"] = u
         else:
-            u.pop("rings", None)
-            if u:
-                b["unlock"] = u
-            else:
-                b.pop("unlock", None)
+            b.pop("unlock", None)
     return b
 
 

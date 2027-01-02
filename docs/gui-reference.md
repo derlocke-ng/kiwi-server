@@ -269,9 +269,17 @@ Kiwi Apps); light or dark; the App log kept under the bell; *Applying*: when
 this controller's network data belongs to a control node, the machines are
 applied there and the log shows here (on by default).
 
-The menu holds what is about a network as a whole and about Kiwi Server:
+The name of the open network at the top of the sidebar is a menu: it lists the
+networks this computer knows by their *Network name* (without one, by their
+domain), each with its domain and whether its secret store is open here. A click
+opens that network; changes that are not saved are asked about first. The
+commands in a terminal keep the network set with `kiwi-server network use`.
+Below the networks the menu has *Open fleet file…*, *Start a new network…*,
+*Join as controller…* and *Restore network…*.
+
+The ☰ menu holds what is about a network as a whole and about Kiwi Server:
 *Open fleet file…*, *Start a new network…*, *Join as controller…*,
-*Restore network…*, *Recent*, *Sync now*, *Preferences*, *Help*,
+*Restore network…*, *Sync now*, *Status page*, *Preferences*, *Help*,
 *About Kiwi Server* and, in a section of its own at the end, *Delete network…*
 ([Delete a network](machines-reference.md#delete-a-network)). This destroys the LUKS keys on every machine, the control node last.
 

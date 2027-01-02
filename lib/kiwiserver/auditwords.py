@@ -47,6 +47,7 @@ WORDS = (
     (r"secret store opened by the Tang server (.+)", "Store opened", "By the Tang server {0}"),
     (r"secret store opened by itself: .*", "Store opened", "By the key on its encrypted disk"),
     (r"closed the secret store", "Store closed", ""),
+    (r"(.+) reports a new Boot SSH host key\.", "New host key", "{0} reported it for Boot SSH."),
     (r"files stood where the closed secret store belongs: they are kept encrypted in (.+)", "Stray files kept", "Encrypted, in {0}"),
     (r"files stood where the closed secret store belongs: they are kept, not encrypted, in (.+)", "Stray files kept", "Not encrypted, in {0}"),
     (r"closed: the pushed secret store .*", "Store closed", "The pushed one has another password"),

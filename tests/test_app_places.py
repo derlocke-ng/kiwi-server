@@ -62,6 +62,42 @@ def actions(x):
             yield from actions(item)
 
 
+class NetworkMenu(unittest.TestCase):
+    """The name at the top of Kiwi Server's sidebar: the networks this computer knows, and what makes another one (455)."""
+
+    def test_its_entries(self):
+        from kiwiserver import front
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [os.path.join(tmp, n, "fleet.yaml") for n in ("one", "two")]
+            for path, label in zip(paths, ("Zwei", "Berg")):
+                os.mkdir(os.path.dirname(path))
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write("defaults: {network_label: %s, domain: home}\n" % label)
+            link = os.path.join(tmp, "link.yaml")
+            os.symlink(paths[0], link)
+            did = []
+            win = types.SimpleNamespace(doc=types.SimpleNamespace(path=link), activate_action=lambda name: did.append(name),
+                                        confirm_discard=lambda then: did.append("asked") or agreed, open_path=did.append)
+            bind(win, {"os": os, "uimod": ui}, "Window", "network_menu", "open_recent")
+            with mock.patch.object(front, "known_networks", return_value=paths):
+                got = win.network_menu()
+            line = got.index(None)
+            self.assertEqual([(e[1], e[2], e[4]) for e in got[:line]], [("Berg", "home", False), ("Zwei", "home", True)])
+            got[1][3]()                                     # the one that is open: nothing is read anew
+            self.assertEqual(did, [])
+            for agreed, then in ((True, ["asked", paths[1]]), (False, ["asked"])):      # (the other one: unsaved changes are asked about)
+                got[0][3]()
+                self.assertEqual(did, then)
+                did.clear()
+            self.assertEqual([e[1] for e in got[line + 1:]], ["Open fleet file…", "Start a new network…", "Join as controller…", "Restore network…"])
+            for e in got[line + 1:]:
+                e[3]()
+            self.assertEqual(did, ["win.open", "win.new", "win.join", "win.restore"])
+            win.doc.path = None                             # a computer that knows none yet
+            with mock.patch.object(front, "known_networks", return_value=[]):
+                self.assertEqual(len(win.network_menu()), 4)
+
+
 class AppPlaces(unittest.TestCase):
     def setUp(self):
         self.env = dict(os=os, urllib=urllib, json=json, CLASSIC_UI=False, uimod=ui, areasmod=areas, addone=addone, machtable=machtable,
@@ -79,6 +115,63 @@ class AppPlaces(unittest.TestCase):
         w.control_url.return_value = "https://control.orchard.home"
         bind(w, self.env, "Window", "ui_action", "ui_then", "ui_menu", "machine_ways", "machine_menu", "add_app",
              "ui_net", "answer_fleet", "control_page", "network_ca", "save_ca", "save_file", "incident_report", "write_card")
+
+    def test_allow_sends_the_fingerprint_in_the_row(self):
+        fp = "ABCD-EFGH-IJKL-MNOP"
+        row = ui.waiting_devices({"waiting": [{"name": "pixel", "fingerprint": fp, "can": ["allow"]}]})[0]["rows"][0]
+        self.assertIn(fp, row["sub"])
+        run = mock.Mock(return_value=(0, "{}", ""))
+        self.w.cli = "kiwi-server"
+        bind(self.w, dict(self.env, run_cli=run), "Window", "join_answer")
+        self.w.join_answer("allow", row["buttons"][0]["do"].partition(":")[2])
+        self.assertEqual(run.call_args.args[1], ["control", "joins", self.w.doc.path, "allow", "pixel", fp, "--porcelain"])
+
+    def test_confirm_the_key_in_add(self):
+        from kiwiserver import addflow
+        w, filled = self.w, mock.Mock()
+        w.doc.dirty = False
+        dialog = mock.Mock(win=w)
+        env = dict(self.env, re=re, addflow=addflow, info_button=mock.Mock(), Pango=mock.Mock())
+        bind(dialog, env, "AddMachineDialog", "go", "confirm_key")
+        filled.values.side_effect = lambda: dict(name="fig", address="192.168.1.50", password="used once", login="root")
+        filled.lacks.return_value = ""
+        w._after_spawn, w.spawn.return_value = None, False      # (another job runs: the form stays, and that job's end is its own)
+        dialog.go("home", "debian", filled)
+        self.assertIsNone(w._after_spawn)
+        dialog.close.assert_not_called()
+        w.spawn.return_value = True
+        dialog.go("home", "debian", filled)
+        dialog.close.assert_called_once()
+        self.assertEqual(w._after_spawn.asks, "host-key-new")
+        choices = ["SHA256:one (ED25519)", "SHA256:two (RSA)"]
+        answer = w.spawn.call_args.kwargs["on_name"]
+        for fp in choices:
+            answer("fingerprint " + fp)
+        answer("host-key-new")
+        w._after_spawn()
+        self.assertIn("SSH host key", str(dialog.page.call_args))
+        self.assertIn("Compare it with the one on the machine.", str(env["Adw"].mock_calls))
+        env["info_button"].assert_called_with(ui.SSH_KEY_INFO)
+        env["Gtk"].StringList.new.assert_called_with(["ED25519", "RSA"])
+        self.assertEqual(env["Gtk"].Label.call_args.kwargs["label"], choices[0])
+        label, again = dialog.page.call_args.args[-1]
+        self.assertEqual(label, "Continue")
+        env["Adw"].ComboRow.return_value.get_selected.return_value = 1
+        again()
+        args = w.spawn.call_args.args[0]
+        self.assertEqual(args[args.index("--fingerprint") + 1], "SHA256:two")
+        self.assertEqual(w.spawn.call_args.kwargs["secret"], "used once")
+        self.assertNotIn("used once", args)
+        # Without a name the command finds the machine of the first try, and the window opens the one at that address.
+        filled.values.side_effect = lambda: dict(name="", address="192.168.1.50", password="used once", login="root")
+        dialog.go("home", "debian", filled)
+        args = w.spawn.call_args.args[0]
+        self.assertEqual(args[:4], ["add", w.doc.path, "node", "--take-over"])
+        blocks = {"lime": {"network": {"address": "192.168.1.5/24"}}, "fig": {"network": {"address": "192.168.1.50/24"}}}
+        w.doc.hosts.return_value, w.doc.block = list(blocks), blocks.get
+        w.select_scope.reset_mock()
+        w._after_spawn()
+        w.select_scope.assert_called_once_with("fig")
 
     def test_reset_link_in_classic_overview(self):
         w = self.w

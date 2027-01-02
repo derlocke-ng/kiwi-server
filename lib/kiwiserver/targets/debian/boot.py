@@ -1,66 +1,24 @@
 """The initramfs-tools boot system shared by Debian and Armbian."""
 import re
 
-from .._boot import CONNECTED, removal_warning, ssh_nets  # noqa: F401
+from .._boot import removal_warning, ssh_nets  # noqa: F401
+from .._bootssh import (DEVICE, DROPBEAR_COMMAND as COMMAND, dropbear_controller as controller_line,  # noqa: F401
+                        dropbear_line, dropbear_opener as opener_line, dropbear_options)
 
 NAME = "initramfs-tools"
 SERVER = "dropbear"
 SSH_PORT = 2222
 SEPARATE_PORT = True
 
-# Dropbear ignores the entire key on seeing an unknown option, including from=.
-_RESTRICT = "no-agent-forwarding,no-X11-forwarding,no-pty,"
-# Dropbear runs one fixed command. Only after cryptroot-unlock failed, look
-# for its source in the initramfs itself. Never read the password here or
-# guess which disk failed from a list of several encrypted volumes.
-DEVICE = "kiwi-unlock-device"
-_DISK_CHECK = r"""
-set -f; d=;
-while read -r name src rest; do
-    case $name in ''|'#'*) continue;; esac;
-    [ x$d = x ] || exit;
-    case $src in
-        UUID=?*) d=/dev/disk/by-uuid/${src#UUID=};;
-        PARTUUID=?*) d=/dev/disk/by-partuuid/${src#PARTUUID=};;
-        LABEL=?*) d=/dev/disk/by-label/${src#LABEL=};;
-        /dev/?*) d=$src;;
-        *) exit;;
-    esac;
-done < /cryptroot/crypttab;
-[ x$d != x ] || exit;
-if [ -e $d ]; then echo @DEVICE@ present; exit; fi;
-case $d in
-    /dev/mmcblk*) kind=mmc;;
-    /dev/disk/*) kind=unknown;;
-    *) kind=disk;;
-esac;
-echo @DEVICE@ missing $kind
-"""
-# Dropbear's command option is one double-quoted string. The probe runs
-# in a subshell so its exit status cannot hide a failed unlock.
-COMMAND = ("case $SSH_ORIGINAL_COMMAND in unlock) cryptroot-unlock;; *) echo %s; sleep 900; exit;; esac"
-           " || { rc=$?; if [ -r /cryptroot/crypttab ]; then ( %s ); fi; exit $rc; }"
-           % (CONNECTED, " ".join(_DISK_CHECK.replace("@DEVICE@", DEVICE).split())))
-_COMMAND = 'command="%s"' % COMMAND
-
 
 def authorized_line(host, public, forwards):
-    return _RESTRICT + ("" if forwards else "no-port-forwarding,") + _COMMAND + " " + public
-
-
-def controller_line(public, allowed=()):
-    return _RESTRICT + "no-port-forwarding," + _COMMAND + " " + " ".join(str(public).split()[:2])
-
-
-def opener_line(public, via_port):
-    # No rule for one remote port. Local forwarding is off for all (-j).
-    return _RESTRICT + 'command="echo %s; sleep 900" %s' % (CONNECTED, public)
+    return dropbear_line(public, forwards)
 
 
 def dropbear_conf(host):
     from ... import bootopen, unlock
-    return 'DROPBEAR_OPTIONS="-p %d -s -j%s -T 3 -I 600"\n%s' % (
-        unlock.ssh_port(host), "" if unlock._forwarded_rings(host) else " -k", bootopen.DROPBEAR)
+    options = dropbear_options(unlock.ssh_port(host), forwards=unlock._forwarded_rings(host))
+    return 'DROPBEAR_OPTIONS="%s"\n%s' % (options, bootopen.DROPBEAR)
 
 
 # Kiwi's SSH takes hybrid post-quantum key exchange only (the owner, 13 Dec 2026: "post quantum+asymmetric algos

@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from test_api_forms import FormsBase  # noqa: E402
 from test_unlock_groups import NOW, Network  # noqa: E402
 from test_tang_keys import Sandbox  # noqa: E402
-from kiwiserver import clientagent, cli, config, machtable, roles as rolesmod, rotate, tangkeys, ui, unlock, util  # noqa: E402
+from kiwiserver import clientagent, cli, config, machtable, pcboot, roles as rolesmod, rotate, tangkeys, ui, unlock, util  # noqa: E402
 from kiwiserver.util import KiwiError  # noqa: E402
 
 
@@ -42,6 +42,38 @@ class Base(Network):
                 err.write(str(e))
                 failed = True
         return asked, err.getvalue(), failed
+
+
+class TestBootSSH(Base):
+    def test_only_the_pc_can_opt_in(self):
+        f = self.network(defaults={"unlock": {"ssh": True, "groups": {"secure-dev": "automatic"}}})
+        pcs = clientagent.names(f)
+        self.assertFalse(pcboot.setting(pcs["dev-book"]))
+        b = machtable.desk_settings(pcs["dev-1"], managed=True, rings=[])
+        self.assertFalse(pcboot.setting(dict(b, install={"ssh": True})))
+        for value in (True, False):
+            f = self.network(pcs={"desk": ("10.8.20.2", {"ssh": value})})
+            self.assertEqual(f.errors, [])
+            b = machtable.desk_settings(clientagent.names(f)["desk"], managed=True, rings=["infra"], network_rings=["infra"])
+            self.assertIs(pcboot.setting(machtable.desk_settings(b, managed=False, rings=[])), value)
+
+    def test_the_profile_and_disk_unlock_row_stay_the_same(self):
+        f = self.network(pcs={"dev-1": self.PCS["dev-1"]})
+
+        def shown():
+            row, = unlock.pcs_now(unlock.pc_rows(f, self.servers(f)), {})
+            return ui.unlock_pc(row), clientagent.profile(f, "dev-1")
+
+        before = shown()
+        f.raw["clients"]["dev-1"]["unlock"]["ssh"] = True
+        self.assertEqual(shown(), before)
+
+    def test_only_booleans(self):
+        for value in (None, 0, 1, "true", "false", "", [], {}):
+            with self.subTest(value=value):
+                f = self.network(pcs={"desk": ("10.8.20.2", {"ssh": value})})
+                self.assertIn("Use true or false for clients.desk.unlock.ssh.", f.errors)
+                self.assertFalse(pcboot.setting(clientagent.names(f)["desk"]))
 
 
 class TestUnlockDisk(Base):

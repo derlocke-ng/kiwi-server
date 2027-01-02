@@ -219,6 +219,15 @@ def _pid(value):
     return value
 
 
+def who(rec):
+    """Whose things go over, as `accounts handover` takes it: NAME/ID of the account that left, whoever has the name by now; NAME/- for somebody who had
+    no account."""
+    step = next((s for s in rec["steps"] if s["key"] == "account"), None)
+    if step is not None and (step.get("named") or not peoplemod.ID.fullmatch(step.get("pid") or "")):
+        raise KiwiError("This offboarding has no account ID on record: hand it over in the app")
+    return "%s/%s" % (rec["name"], step["pid"] if step else "-")
+
+
 def leaving(recs):
     """Those of `recs` without an account, for Controllers: Accounts lists the others."""
     return [x for x in recs or [] if not any(s["key"] == "account" for s in x["steps"])]
@@ -740,8 +749,11 @@ class Offboarding:
                         self.c.withdraw_invites_of(what)
                         if what in dict(self.c.controllers()):
                             self.c.remove(what, rec["by"])
-                    elif what in self.c.devices() or self.c.left_on(what):      # (still on a master that was away)
-                        self.c.remove_device(what, rec["by"])
+                    else:
+                        if self.c.has_pc(what):
+                            self.c.offboard_pc(what, rec["by"])
+                        if what in self.c.devices() or self.c.left_on(what):      # (still on a master that was away)
+                            self.c.remove_device(what, rec["by"])
                 self._step(rec["name"], s["key"], state="ok", at=int(self.c.clock()), error="")
             except (KiwiError, OSError, ValueError) as e:
                 self._step(rec["name"], s["key"], only="waiting", state="failed", at=int(self.c.clock()), error=str(e)[:300])
@@ -787,7 +799,7 @@ class Offboarding:
         since = s.get("disabled", s.get("at", now))
         pid = s.get("pid", "")
         confirmed = s["state"] == "ok" and "disabled" in s and bool(pid)
-        opened, hand, actions = {}, [], {}
+        opened, hand, actions, named = {}, [], {}, {}
         # A machine can disappear between the choice of a recipient and the first check.
         waiting = set(s.get("waits") or [])
         for step in rec["steps"]:
@@ -800,6 +812,7 @@ class Offboarding:
                 if entry is None and s["state"] == "ok" and "disabled" in s:
                     return
                 pid = _pid(((entry or {}).get("uuid") or [""])[0])       # (gone, and nobody knows its id: no app's reply is surely about it)
+                named = {"named": True}             # (who has the name now: good for the apps' replies, never for whose things go over)
             kept = fleetstate.read(self.c.fleet_dir, strict=True).get("people") or {}
             if peoplemod.enabled_again(kept, rec["name"], pid):
                 self._step(rec["name"], "account", only=s["state"], state="failed", disabled=None, waits=[], at=now,
@@ -829,7 +842,7 @@ class Offboarding:
             if confirmed:
                 return
             left = sorted(waiting) or None
-        change = dict(disabled=since, pid=pid, waits=left, why="", error="")
+        change = dict(named, disabled=since, pid=pid, waits=left, why="", error="")
         if actions or s.get("actions"):
             change["actions"] = actions
         if left == []:
@@ -994,7 +1007,12 @@ class Offboarding:
                 under, older, new = self._since(rec, s["key"]) if kind not in PLAIN else (False, False, False)
                 again, hosts = "", s.get("hosts") or [] if goes in ("hosts", "app") else []
                 if kind in ("over", "off"):
-                    what, again = what.partition("@")[0], "%s>%s" % (rec["name"], s["to"])
+                    try:
+                        what, again = what.partition("@")[0], "%s>%s" % (who(rec), s["to"])
+                    except KiwiError as e:
+                        s.update(state="failed", at=int(self.c.clock()), error=str(e))
+                        self._write(rec)
+                        continue
                 if new and kind == "seed":      # (the seed is new; what kept its value is tried again, without another seed)
                     left, away = self._stuck(), self._unreported()
                     if left is None or away is None:
@@ -1056,7 +1074,8 @@ class Offboarding:
                                        for s in (self.under_way(name) or {}).get("steps") or [])
         if asks and self.c.fleet_info() is None:       # (no machine to ask is no answer that there is nothing)
             raise KiwiError("the secret store is closed: log in" if self.c.locked() else "the network's data could not be read: try again")
-        x = next((x for x in self._take(name)[0] if x["key"] == key.partition(":")[2]), None) if asks else None
+        rec = self.under_way(name) if asks else None
+        x = next((x for x in self._take(who(rec))[0] if x["key"] == key.partition(":")[2]), None) if rec else None
         with self.c.offboard_lock:
             rec = self.under_way(name)
             if not rec:

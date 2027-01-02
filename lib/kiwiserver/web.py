@@ -1095,7 +1095,7 @@ without your VPN. <a href="/access#tor">Onion services and client authorization<
 <div class="pop" role="menu"><form method="post" action="/desktops/{{ d.name }}/join">{{ tok }}<button class="mi" role="menuitem">{{ item("Enrolment code…", "A new one-time code for Kiwi Agent on it") }}</button></form>
 <form method="post" action="/desktops/{{ d.name }}/media">{{ tok }}<button class="mi" role="menuitem">{{ item("Make install media", inst_words ~ ": an encrypted install that enrols it, about 1.3 GB") }}</button></form>
 <a class="mi" role="menuitem" href="/desktops/{{ d.name }}?tab=settings#install">{{ item("Install settings", "What its install media install") }}</a>
-<form method="post" action="/desktops/{{ d.name }}/remove" onsubmit="return confirm('Remove {{ d.name }}? The network refuses its reports from now on, and it is taken off the VPN.')">{{ tok }}
+<form method="post" action="/desktops/{{ d.name }}/remove" onsubmit='return confirm({{ ("Remove " ~ d.name ~ "? " ~ uimod.DESKTOP_REMOVE) | tojson }})'>{{ tok }}
 <button class="mi" role="menuitem">{{ item("Remove…", "Its reports are refused, and it goes off the VPN") }}</button></form></div></details>{% endblock %}{% block main %}
 <p class="lead"><span class="badge {{ d.level if d.level != 'dim' }}">{{ deskword(d.state) }}</span><span>{{ d.kind }}{% if f.os %} · {{ f.os }}{% endif %} · at {{ d.site }}{% if d.line %} · {{ d.line }}{% endif %}</span></p>
 {% if said %}<p class="banner ok">{{ said }}</p>{% endif %}{% if error %}<p class="banner bad">{{ error }}</p>{% endif %}
@@ -1438,10 +1438,14 @@ while, and when it is OK again. What everyone on your network sees without a log
 
     "job.html": """{% extends "base.html" %}{% set bar = {"title": title, "back": back, "to": place_name(back)} %}{% block main %}
 <p id="say" class="banner {{ 'warn' if cut or job.state == 'ok' and (job.kept or job.said or woken|default([], true)|selectattr('button')|list) or job.state == 'stopped' and job.rc == 75 else 'ok' if job.state in ('ok', 'restarted') else 'bad' if job.state in ('failed', 'stopped') else 'warn' }}">{{ say[job.state] }}</p>
-{% if adoption %}<form method="post" action="/machines/adopt">{{ tok }}
+{% if adoption %}<form method="post" action="/machines/adopt" onsubmit="this.querySelector('button.primary').disabled = true">{{ tok }}
 <input type="hidden" name="name" value="{{ job.hosts[0] }}"><input type="hidden" name="login" value="{{ adoption[0] }}"><input type="hidden" name="address" value="{{ adoption[1] }}">
-<label for="pw">Password for {{ job.ask.at }}</label><input id="pw" type="password" name="password" aria-describedby="say" autocomplete="off" required>
-<button class="primary">Adopt again</button></form>{% endif %}
+{% if job.fingerprints %}<fieldset id="ssh-keys" style="border:0;padding:0;margin:0 0 12px"><legend style="padding:0;font-weight:600">{{ ssh_label }}{{ info(ssh_info) }}</legend>
+{% for fp in job.fingerprints %}<label class="check" style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="radio" name="fingerprint" value="{{ fp.split()[0] }}" required{% if loop.first %} checked{% endif %}>
+<code style="margin:0;overflow-wrap:anywhere">{{ fp }}</code></label>{% endfor %}</fieldset>
+{% elif job.ask.fingerprint %}<input type="hidden" name="fingerprint" value="{{ job.ask.fingerprint }}">{% endif %}
+<label for="pw">Password for {{ job.ask.at }}</label><input id="pw" type="password" name="password" aria-describedby="say" autocomplete="off"{% if not job.fingerprints %} required{% endif %}>
+<button class="primary">{{ "Continue" if job.fingerprints else "Adopt again" }}</button></form>{% endif %}
 {% if archive %}<a class="btn primary" href="{{ archive.href }}">Download zip</a> <span class="muted">One download only.</span>{% endif %}
 {% if can_stop %}
 {% if job.state == "running" and not job.goes_on %}<form id="stop" class="inline" method="post" action="/jobs/{{ job.id }}/stop" onsubmit="return confirm('Stop this job? What it changed until now stays; the machine it works on may be half done, and the next Apply finishes it.')">{{ tok }}<button>Stop</button></form>{% endif %}
@@ -1611,7 +1615,7 @@ installed operating system: one on a portable disk shows the hardware it runs on
 <button class="mi" role="menuitem">{{ item("Apply profile", "Reapply CA and VPN") }}</button></form>{% endif %}
 <form method="post" action="/devices/computer-join">{{ tok }}<input type="hidden" name="name" value="{{ c.name }}">
 <button class="mi" role="menuitem">{{ item("Enrolment code…", "A new one-time code for Kiwi Agent on it") }}</button></form>
-<form method="post" action="/desktops/{{ c.name }}/remove" onsubmit="return confirm('Remove {{ c.name }}? The network refuses its reports from now on, and it is taken off the VPN.')">{{ tok }}
+<form method="post" action="/desktops/{{ c.name }}/remove" onsubmit='return confirm({{ ("Remove " ~ c.name ~ "? " ~ uimod.DESKTOP_REMOVE) | tojson }})'>{{ tok }}
 <button class="mi" role="menuitem">{{ item("Remove…", "Its reports are refused, and it goes off the VPN") }}</button></form></div></details></td></tr>
 {% endfor %}</tbody></table></div>{% endif %}
 <details><summary>Lost device</summary><p class="muted">Remove it here. From that moment it cannot reach
@@ -3008,7 +3012,7 @@ def wants_json(request):
 # what the page hands ui.machine of a machine's listing, as the app hands it all of `list`'s (a key missing here is a
 # field the page shows empty while the app shows it: At boot on the Overview, 25 Dec 2026)
 LISTED = ("role", "standby_of", "second_of", "going_back", "standby_waits", "hostname", "modules", "phase", "site", "reported", "vpn_ip",
-          "applied", "wol", "wake", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "provider", "ai", "offsite", "unbacked", "keep_ready",
+          "applied", "wol", "wake", "engine", "luks_kept", "luks_disk", "luks_waits", "opens", "unlock_sent", "provider", "ai", "offsite", "unbacked", "keep_ready",
           "standby", "address", "at_boot", "join_waiting")
 
 
@@ -6158,7 +6162,7 @@ def make_app(control: Control):
     @in_a_thread
     async def machines_adopt(request: Request, address: str = Form(""), login: str = Form("root"), password: str = Form(""),
                              preset: str = Form("cloud"), name: str = Form(""), gateway: str = Form(""), kind: str = Form("home"),
-                             plain: str = Form(""), at_boot: str = Form(""), csrf: str = Form("")):
+                             fingerprint: str = Form(""), plain: str = Form(""), at_boot: str = Form(""), csrf: str = Form("")):
         """It runs Debian already: taken over by a job with its key or a password given once (adopt_debian)."""
         u = posted(request, csrf)
         if not u:
@@ -6168,7 +6172,7 @@ def make_app(control: Control):
         try:
             _made, jid = await run_in_threadpool(control.adopt_debian, address, login, password, preset, name, user=u,
                                                  gateway=gateway, modules=modules, arch=systems.for_add("board").ARCH if kind == "board" else "",
-                                                 accept_plain=bool(plain), at_boot=at_boot)
+                                                 accept_plain=bool(plain), at_boot=at_boot, fingerprint=fingerprint)
         except KiwiError as e:
             return back_to_add(request, kind, "debian", e)
         return RedirectResponse("/jobs/%s" % jid, status_code=303)
@@ -6380,7 +6384,7 @@ def make_app(control: Control):
             name, jid = control.adopt_debian(text("address"), text("login") or "root", str(v.get("password") or ""),
                                              text("preset") or "cloud", text("name"), user=who, gateway=text("gateway"),
                                              modules=v.get("modules"), arch=systems.for_add("board").ARCH if kind == "board" else "",
-                                             accept_plain=v.get("plain") is True, at_boot=at_boot)
+                                             accept_plain=v.get("plain") is True, at_boot=at_boot, fingerprint=text("fingerprint"))
         elif form == "bare":
             name = control.add_bare(text("name"), text("target") or systems.DEFAULT, user=who)
         elif form == "master":
@@ -6426,6 +6430,8 @@ def make_app(control: Control):
         groups = await run_in_threadpool(control.group_choices) if kind == "desktop" else []
         people = await run_in_threadpool(control.persons().choices) if kind == "desktop" else None
         flds = way_fields(kind, w, router, addflow.starts(schema.get("roles")), groups, info.get("default_group") or "", people)
+        if w["form"] == "debian":
+            flds = flds + [addflow._f("fingerprint", uimod.SSH_HOST_KEY)]
         values, wrong = checked(body, flds, schema.get("modules"))
         if wrong:
             return JSONResponse({"error": next(iter(wrong.values())), "wrong": wrong}, status_code=400)
@@ -6441,8 +6447,8 @@ def make_app(control: Control):
     def api_add_machine_choices(request: Request):
         """What Add machine offers, as its page asks it (addflow): `steps` (the three steps' words), `kinds` with their
         `ways`, each way with the `fields` of its form; `apps` (the picker's categories), `presets`, `boards`,
-        `targets`, `providers` (with `login_kept`), `sites`, `groups`, `default_group`, `default_gateway`, `master`.
-        Only reads, as /api/machines."""
+        `targets`, `providers` (with `login_kept`), `sites`, `groups`, `default_group`, `default_gateway`, `master`;
+        `fingerprint`: the job of a takeover ends with the SSH host keys to compare (`host-key-new`) before it logs in. Only reads, as /api/machines."""
         if not (bearer(request) or user(request)):
             return JSONResponse({"error": "log in"}, status_code=401)
         from . import config as configmod
@@ -6456,7 +6462,7 @@ def make_app(control: Control):
                             "fields": way_fields(k, w, router, presets, groups, default_group, people)}
                            for w in addflow.ways(k, not master, master)]} for k, t, x in addflow.KINDS]
         sites = sorted({str(m.get("site") or "home") for m in placed([])[0] if m.get("role") and m["role"] != "master"})
-        return {"steps": addflow.ASK, "kinds": kinds,
+        return {"steps": addflow.ASK, "kinds": kinds, "fingerprint": True,
                 "apps": [{"category": g, "apps": xs} for g, xs in addflow.parts(schema.get("modules"))],
                 "presets": [{"preset": k, "title": t, "apps": ms} for k, t, ms in presets],
                 "boards": list(addflow.BOARDS),
@@ -6497,7 +6503,7 @@ def make_app(control: Control):
     @app.post("/api/machines/adopt")
     @in_a_thread
     async def api_adopt_machine(request: Request):
-        """{kind: home, board or router, address, login, password, …} -> {kind, name, job, …}: a running machine
+        """{kind: home, board or router, address, login, password, fingerprint, …} -> {kind, name, job, …}: a running machine
         adopted with its login's password, given once (the page's "It runs Debian already"), or an OpenWrt router
         onto the VPN with its root password (`full`: full tunnel). The password goes to the job's input only:
         never on a command line, in a file, a log or the audit log."""
@@ -6771,7 +6777,7 @@ def make_app(control: Control):
             return JSONResponse({"error": "there is no desktop called %s" % name}, status_code=404)
         return JSONResponse(desk_settings_json(name), headers={"Cache-Control": "no-store"})
 
-    DESK_KEYS = ("managed", "tunnel", "tunnel_choice", "rings", "apps", "auto_connect")
+    DESK_KEYS = ("managed", "tunnel", "tunnel_choice", "rings", "apps", "auto_connect", "boot_ssh")
 
     @app.put("/api/desktops/{name}/settings")
     async def api_desktop_settings_put(request: Request, name: str):
@@ -6792,6 +6798,8 @@ def make_app(control: Control):
         wrong = {k: "There is no such setting." for k in body if k not in DESK_KEYS}
         if "managed" in body and not isinstance(body["managed"], bool):
             wrong["managed"] = "true or false"
+        if "boot_ssh" in body and not isinstance(body["boot_ssh"], bool):
+            wrong["boot_ssh"] = "Use true or false for Boot SSH."
         if "auto_connect" in body and not isinstance(body["auto_connect"], bool):
             wrong["auto_connect"] = "true or false"
         if "tunnel" in body and not isinstance(body["tunnel"], str):
@@ -6804,7 +6812,7 @@ def make_app(control: Control):
             wrong["apps"] = "a list of Flatpak app ids, like org.mozilla.firefox"
         if wrong:
             return JSONResponse({"error": next(iter(wrong.values())), "wrong": wrong}, status_code=400)
-        changes = {k: body[k] for k in ("managed", "rings", "apps") if k in body}
+        changes = {k: body[k] for k in ("managed", "rings", "apps", "boot_ssh") if k in body}
         if "tunnel" in body:
             changes["tunnel"] = body["tunnel"].strip()
         if "tunnel_choice" in body:
@@ -8407,10 +8415,10 @@ def make_app(control: Control):
         if j["action"] == "admin-login":
             return RedirectResponse("/controllers/accounts?job=" + jid, status_code=303)
         what = (", " if j["action"] == "wake" else " ").join(j["hosts"]) or "all machines"
-        said = "netboot-cancel" if j["action"] == "netboot" and j.get("module") == "cancel" else j["action"]
+        said = "netboot-cancel" if j["action"] == "netboot" and j.get("module") == "cancel" else "adopt" if j["action"] == "adopt-debian" else j["action"]
         if j["action"] == "card" and len(j["hosts"]) == 2:          # (the board's image, the machine with the card reader)
             what = "%s in %s" % tuple(j["hosts"])
-        title = "%s %s" % (VERB.get(said, said), what if j["action"] in ("card", "status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "remove-erase", "start-new", "start-anyway", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "netboot", "ai-load", "remove-left") else "")
+        title = "%s %s" % (VERB.get(said, said), what if j["action"] in ("card", "status", "plan", "apply", "save", "setup", "build", "desk-build", "restore", "unlock", "wake", "remove", "remove-erase", "adopt-debian", "start-new", "start-anyway", "prune", "service", "reboot", "poweroff", "firmware", "firmware-now", "netboot", "ai-load", "remove-left") else "")
         if j["action"] == "update" and j.get("network_update") is False:
             title = "Updating %s" % what
         say = {"waiting": "Waiting: %s." % j["waits"] if j.get("waits") else "Waiting for another job to finish…",
@@ -8423,11 +8431,14 @@ def make_app(control: Control):
         retry = control.retry(j) if can_stop else None
         # SSH and sudo ask in the job, after Add machine has closed. Offer the field here, for that same machine only.
         adoption = None
-        if j["action"] == "adopt-debian" and j["state"] == "failed" and j.get("error") in (adopt.SSH_PASSWORD, adopt.SUDO_PASSWORD) and allowed(request, "settings"):
+        if j["action"] == "adopt-debian" and j["state"] == "failed" and allowed(request, "settings") and (
+                j.get("error") in (adopt.SSH_PASSWORD, adopt.SUDO_PASSWORD) or j.get("fingerprints")):
             login, address = j["ask"]["at"].split("@")
             if control._not_adopted_yet(address, j["hosts"][0]):
                 adoption = login, address
                 say["failed"] = j["error"]
+                if j.get("fingerprints"):
+                    say["failed"] = uimod.SSH_COMPARE + adopt.asked_why(j.get("error") or "")
         goes_on = retry and (j["action"] != "setup" or (j.get("ask") or {}).get("only"))     # (of any other setup Retry is the set-up alone)
         if not goes_on:
             say["stopped"] = "Stopped. What it changed until then stays."
@@ -8528,7 +8539,7 @@ def make_app(control: Control):
         machines = [h["name"] for h in (control.fleet_info() or {}).get("hosts") or []] if following else []
         return page("job.html", request, "/activity", following=following if machines else [], machines=machines,
                     asked=asked, job=j, title=title.strip(), say=say, back=back, cut=cut, write_mtu=write_mtu, woke=woke, woken=woken,
-                    retry=retry, can_stop=can_stop, may_log=may_log, archive=archive, adoption=adoption)
+                    retry=retry, can_stop=can_stop, may_log=may_log, archive=archive, adoption=adoption, ssh_label=uimod.SSH_HOST_KEY, ssh_info=uimod.SSH_KEY_INFO)
 
     def may_run(request, j):
         return allowed(request, maymod.job_needs(*job_args(j)) or "jobs")
@@ -8814,16 +8825,16 @@ def make_app(control: Control):
         h = request.headers
         name = h.get("x-kiwi-client") or ""
         async with in_order(name, "client:"):
-            return await client_reported(name, h, body)
+            return await client_reported(name, h, body, address(request))
 
-    async def client_reported(name, h, body):
+    async def client_reported(name, h, body, source):
         if control.charge.holds():          # the other control node may have taken over while this one waited its turn
             return JSONResponse({"error": "waiting for the control node"}, status_code=503)
         held = h.get("x-kiwi-answers") or ""
         why = await run_in_threadpool(control.client_report, name, h.get("x-kiwi-time") or "", held, h.get("x-kiwi-sign") or "", body)
         if why:
             return JSONResponse({"error": why}, status_code=503 if "locked" in why else 403)
-        await run_in_threadpool(control.client_at, name, h.get("host"))
+        await run_in_threadpool(control.client_at, name, h.get("host"), source=source if b"boot_ssh " in body else "")
         if control.charge.holds():
             return JSONResponse({"error": "waiting for the control node"}, status_code=503)
         if h.get("x-kiwi-orders") == "1":
@@ -8841,7 +8852,9 @@ def make_app(control: Control):
         h = request.headers
         if not await run_in_threadpool(control.first_try, address(request), True):
             return PlainTextResponse("too many tries from here: again in a minute", status_code=429, headers={"Retry-After": "60"})
-        why = await run_in_threadpool(control.client_enrol, h.get("x-kiwi-client") or "", body, h.get("x-kiwi-sign") or "")
+        name = h.get("x-kiwi-client") or ""
+        async with in_order(name, "client:"):       # (a report signed with the key before, under way, writes nothing after it)
+            why = await run_in_threadpool(control.client_enrol, name, body, h.get("x-kiwi-sign") or "")
         if why:
             return PlainTextResponse(why + "\n", status_code=410 if why == clientagentmod.CODE_USED else
                                      503 if "locked" in why or "now" in why else 400)
@@ -13696,6 +13709,8 @@ def make_app(control: Control):
         except storemod.KindError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
         except KiwiError as e:
+            if util.named(e, "fingerprint-missing"):
+                return JSONResponse({"error": str(e), "reason": e.name}, status_code=400)
             return JSONResponse({"error": str(e)}, status_code=404 if "nobody asks" in str(e) else 403 if util.named(e, "not-yours") else 400)
         return {"name": name, "allowed": done and what in ("allow", "again")}
 
@@ -13981,6 +13996,8 @@ def make_app(control: Control):
 
     def job_fields(j):
         out = {k: j.get(k) for k in JOB_FIELDS}
+        if j.get("reason") == "host-key-new":
+            out.update(reason=j["reason"], fingerprints=j["fingerprints"])
         if j.get("action") == "admin-login":
             out.update(stage=j["stage"], mode=j["mode"])
         if "network_update" in j:

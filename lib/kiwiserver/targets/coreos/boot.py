@@ -1,35 +1,20 @@
 """The Dracut boot system shared by Fedora CoreOS and uCore."""
 import hashlib
 
-from .._boot import CONNECTED, removal_warning, self_unlock  # noqa: F401
+from .._boot import removal_warning, self_unlock  # noqa: F401
+from .._bootssh import (GIVEN, OPENSSH_COMMAND as COMMAND, SHADOW, SHADOW_PRE, boot_unlock,  # noqa: F401
+                        openssh_controller as controller_line, openssh_line, openssh_opener as opener_line, sshd_config)
 
 NAME = "dracut"
 SERVER = "sshd"
 SSH_PORT = 22
 SEPARATE_PORT = False
-COMMAND = "case $SSH_ORIGINAL_COMMAND in unlock) exec /usr/bin/kiwi-boot-unlock;; *) echo %s; sleep 900;; esac" % CONNECTED
 
 
 def authorized_line(host, public, forwards):
     from ... import unlock
-    options = ["restrict"]
-    if forwards:
-        options.append("port-forwarding")
-        options += ['permitlisten="127.0.0.1:%d"' % unlock.forwarded_ring(host, r)[1] for r in forwards]
-    options.append('command="%s"' % COMMAND)
-    allowed = host.cfg["unlock"].get("ssh_from") or []
-    if allowed:
-        options.append('from="%s"' % ",".join(str(a) for a in allowed))
-    return "%s %s" % (",".join(options), public)
-
-
-def controller_line(public, allowed=()):
-    return 'restrict,%scommand="%s" %s' % ('from="%s",' % ",".join(str(a) for a in allowed) if allowed else "", COMMAND,
-                                           " ".join(str(public).split()[:2]))
-
-
-def opener_line(public, via_port):
-    return 'restrict,port-forwarding,permitlisten="127.0.0.1:%d",command="echo %s; sleep 900" %s' % (via_port, CONNECTED, public)
+    ports = [unlock.forwarded_ring(host, r)[1] for r in forwards]
+    return openssh_line(public, ports, host.cfg["unlock"].get("ssh_from") or [])
 
 
 def pq_kex(version):
@@ -80,28 +65,10 @@ if [ "$(cat $d/authorized_keys 2>/dev/null)" != "$keys" ]; then
     changed=1
 fi
 cat > $d/sshd_config.new <<'CONFIG'
-PermitRootLogin forced-commands-only
-AuthorizedKeysFile .ssh/authorized_keys
-AuthenticationMethods publickey
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-UsePAM no
-X11Forwarding no
-AllowAgentForwarding no
-AllowStreamLocalForwarding no
-AllowTcpForwarding remote
-GatewayPorts no
-PermitTunnel no
-PermitUserRC no
-MaxAuthTries 3
-MaxSessions 2
-LoginGraceTime 20
-ClientAliveInterval 15
-ClientAliveCountMax 4
-SyslogFacility AUTHPRIV
+SSHD_CONFIG_HERE
 CONFIG
 if ! cmp -s $d/sshd_config.new $d/sshd_config; then mv $d/sshd_config.new $d/sshd_config; changed=1; else rm $d/sshd_config.new; fi
-printf 'root:*:19000:0:99999:7:::\n' > $d/kiwi-shadow; chmod 0600 $d/kiwi-shadow
+printf 'SHADOW_HERE\n' > $d/kiwi-shadow; chmod 0600 $d/kiwi-shadow
 cat > $d/kiwi-boot-unlock.new <<'UNLOCK'
 BOOT_UNLOCK_HERE
 UNLOCK
@@ -112,7 +79,7 @@ if ! cmp -s $d/kiwi-boot-unlock.new $d/kiwi-boot-unlock; then mv $d/kiwi-boot-un
 { if [ -n "${relay:-}" ]; then printf '[Unit]\nWants=kiwi-relay.service\n\n'; fi
   cat <<'UNIT'
 [Service]
-ExecStartPre=/bin/sh -c 'grep -q ^root: /etc/shadow || cat /etc/kiwi-shadow >> /etc/shadow'
+SHADOW_PRE_HERE
 UNIT
 } > $d/kiwi-sshd.conf.new
 if ! cmp -s $d/kiwi-sshd.conf.new $d/kiwi-sshd.conf; then mv $d/kiwi-sshd.conf.new $d/kiwi-sshd.conf; changed=1; else rm $d/kiwi-sshd.conf.new; fi
@@ -186,32 +153,10 @@ printf '[Service]\n# a ring that does not answer is given up on after seconds, n
 # A machine without SSH in its initramfs: rpm-ostree carries the files in as they are
 # (initramfs-etc). One with it regenerates its initramfs anyway and takes them in there
 # (PREPARE_DRACUT_SSHD): rpm-ostree does not do both on one machine.
-# in CoreOS's boot system: the LUKS password from stdin goes to whoever asks for it (systemd's password agents, as
-# Clevis answers them too). Once: the same password twice is no better, and systemd counts the tries
-BOOT_UNLOCK = r'''#!/bin/sh
-# kiwi-server: the disk's LUKS password, from stdin
-a=${KIWI_ASK:-/run/systemd/ask-password}; reply=${KIWI_REPLY:-/usr/lib/systemd/systemd-reply-password}
-IFS= read -r pw || [ -n "$pw" ] || { echo "no LUKS password came" >&2; exit 1; }
-given='' n=0
-while [ $n -lt 90 ]; do
-    n=$((n + 1)); asked=''
-    for f in "$a"/ask.*; do
-        [ -f "$f" ] || continue
-        grep -q '^Id=cryptsetup:' "$f" || continue
-        s=$(sed -n 's/^Socket=//p' "$f")
-        [ "$s" != "$given" ] || { asked=$s; continue; }
-        if [ -n "$given" ]; then echo "the LUKS password does not open the disk" >&2; exit 2; fi
-        echo "kiwi-unlock-given"
-        printf '%s' "$pw" | "$reply" 1 "$s" || { echo "systemd did not take the LUKS password" >&2; exit 1; }
-        given=$s asked=$s
-    done
-    if [ -n "$given" ] && [ -z "$asked" ] && [ -e "${KIWI_ROOT:-/dev/mapper/root}" ]; then echo "the disk is open"; exit 0; fi
-    sleep 1
-done
-if [ -n "$given" ]; then echo "the disk did not open within 90 s" >&2; else echo "nothing asked for a LUKS password within 90 s" >&2; fi
-exit 3'''
-GIVEN = "kiwi-unlock-given"
+BOOT_UNLOCK = boot_unlock()
 PREPARE_DRACUT_SSHD = (PREPARE_DRACUT_SSHD.replace("RING_TIMEOUT_FILES_HERE", RING_TIMEOUT_FILES.strip())
+                       .replace("SSHD_CONFIG_HERE", sshd_config(".ssh/authorized_keys", forwards=True).rstrip())
+                       .replace("SHADOW_HERE", SHADOW).replace("SHADOW_PRE_HERE", SHADOW_PRE)
                        .replace("BOOT_UNLOCK_HERE", BOOT_UNLOCK))
 # CoreOS: what the deployment that boots next holds, the first that rpm-ostree lists (a staged or pending one, else the booted one).
 # The others, the booted one and the rollback, keep what they had until an OS update pushes them out: a look at the whole status

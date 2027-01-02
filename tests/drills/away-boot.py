@@ -200,21 +200,23 @@ def wrong(case, res):
     at, asked, by, out = res["at"], res["asked"], res["by"], []
     if "prompt" not in at or "up" not in at:
         return ["it did not start"]
-    if at["prompt"] > 5:
+    os_disk = res.get("system", "").startswith("phoenix")      # (from its own disk: firmware and GRUB come first, and "root" is when the system's own services start)
+    opened = at.get("root", at["up"]) if os_disk else at["up"]
+    if at["prompt"] > (30 if os_disk else 5):
         out.append("the prompt came after %s s" % at["prompt"])
-    if cable.startswith("home") and at["up"] - at["prompt"] > 30:
+    if cable.startswith("home") and opened - at["prompt"] > 30:
         out.append("The laptop took more than 30 seconds to start at home after the password prompt.")
     if typed is not None:
         if "typed" not in at or by:
             out.append("it opened without the password")
-        elif at["up"] - at["typed"] > 15:
-            out.append("%.1f s after the password" % (at["up"] - at["typed"]))
+        elif opened - at["typed"] > 15:
+            out.append("%.1f s after the password" % (opened - at["typed"]))
     if disk not in ("away", "image", "part") or cable in ("off", "none") and not phone:
         if asked["knocks"]:
             out.append("the public port was asked without a slot or a network")
     elif not cable.startswith("home") and not asked["knocks"] and typed != 0.5:
         out.append("the public port was never asked: the case shows nothing")
-    if who[:5] in ("open:", "home:") and at["up"] < at.get("allowed", 999):
+    if who[:5] in ("open:", "home:") and opened < at.get("allowed", 999):
         out.append("it opened before Unlock disk")
     if who.startswith("home:"):         # (Clevis's own loop tries every slot while nobody opens the home's: the public port is asked too)
         return out if asked["home"] else out + ["the Tang server at home was not asked"]
@@ -227,6 +229,13 @@ def wrong(case, res):
         if not asked["public"] or [x for x in by if x[2] != "31"]:      # (on Fedora Clevis's own loop can be the first: no line of ours then)
             out.append("not opened by the public port")
     return out
+
+
+def phoenix(xml):
+    """An installed phoenix-desktop (phoenix: with Kiwi Agent's part in the image, phoenix-old: before it) starts from its own disk, by UEFI."""
+    xml = re.sub(r"<kernel>.*?</cmdline>", "<loader readonly='yes' type='pflash'>/usr/share/edk2/ovmf/OVMF_CODE.fd</loader>"
+                 "<nvram template='/usr/share/edk2/ovmf/OVMF_VARS.fd'>%s/run-vars.fd</nvram><boot dev='hd'/>" % D, xml, flags=re.S)
+    return xml.replace("<memory unit='MiB'>2048<", "<memory unit='MiB'>3072<").replace("cache='unsafe'/><source file='%s/run.qcow2'" % D, "cache='unsafe' discard='unmap'/><source file='%s/run.qcow2'" % D)
 
 
 class Lab:
@@ -340,6 +349,8 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
 
     def one(self, system, case, number, timeout=100):
         disk, cable, phone, home, public, who, typed, _what = CASES[case]
+        if system.startswith("phoenix"):
+            timeout, disk = 330, "base" if disk in ("home", "image-only") else disk
         boot, net = disk, ""
         if disk.startswith("image"):
             disk, boot, net, timeout = "base" if disk == "image-only" else "image", "image", " rd.neednet=1 ip=dhcp", 330
@@ -362,7 +373,8 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
             self.world("t public gone quince")
         if not public:
             self.world("public off")
-        uuid = self.sh("cat %s/boot-%s/uuid" % (D, system)).strip()
+        os_disk = system.startswith("phoenix")
+        uuid = "" if os_disk else self.sh("cat %s/boot-%s/uuid" % (D, system)).strip()
         more = "" if system == "debian" else " rd.luks.uuid=%s rd.luks.name=%s=lap enforcing=0" % (uuid, uuid) + net
         usb = "<interface type='network'><mac address='52:54:00:46:1a:01'/><source network='%s'/><model type='usb-net'/></interface>" % ("lk461-cable" if cable == "home-usb" else "lk461-usb") if phone else ""
         xml = """<domain type='kvm'><name>lk461-lap</name><memory unit='MiB'>2048</memory><vcpu>2</vcpu><cpu mode='host-passthrough'/>
@@ -373,8 +385,8 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
 <serial type='unix'><source mode='bind' path='/run/lk461-lap.sock'/></serial><rng model='virtio'><backend model='random'>/dev/urandom</backend></rng></devices></domain>""" % (
             D, system, D, system, boot, more, D, "down" if cable in ("off", "home-usb") else "up", usb)
         before, knocks = {n: int(self.world("asked " + n) or 0) for n in ("home", "public")}, int(self.world("knocks"))
-        self.sh("cd %s; virsh -q -c qemu:///system destroy lk461-lap >/dev/null 2>&1; rm -f run.qcow2; qemu-img create -q -f qcow2 -b %s-%s.qcow2 -F qcow2 run.qcow2; cat > run.xml"
-                % (D, system, disk), xml.encode())
+        self.sh("cd %s; virsh -q -c qemu:///system destroy lk461-lap >/dev/null 2>&1; rm -f run.qcow2 run-vars.fd; qemu-img create -q -f qcow2 -b %s-%s.qcow2 -F qcow2 run.qcow2; cat > run.xml"
+                % (D, system, disk), (phoenix(xml) if os_disk else xml).encode())
         began = time.time()
         con = subprocess.Popen(["ssh", self.host, "virsh -q -c qemu:///system create %s/run.xml >/dev/null && echo LK461-GO && exec socat - UNIX-CONNECT:/run/lk461-lap.sock" % D],
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -399,10 +411,12 @@ virt-install --connect qemu:///system --name lk461-%(n)s --memory %(m)d --vcpus 
             if "prompt" in at and who[:5] in ("open:", "home:") and "allowed" not in at and now - at["prompt"] >= float(who[5:]):
                 self.world("t %s open 5 quince" % ("home" if who[:5] == "home:" else "public"))
                 at["allowed"] = time.time() - began
+            if "root" not in at and b"LK461-ROOT" in text:
+                at["root"] = now
             if b"LK461-UP" in text:
                 at["up"] = now
         con.kill()
-        self.sh("virsh -q -c qemu:///system destroy lk461-lap 2>/dev/null; rm -f %s/run.qcow2" % D, check=False)
+        self.sh("virsh -q -c qemu:///system destroy lk461-lap 2>/dev/null; rm -f %s/run.qcow2 %s/run-vars.fd" % (D, D), check=False)
         log = re.sub(rb"\x1b\[[0-9;?]*[a-zA-Z]|\r", b"", text).decode(errors="replace")
         with open("%s/%s-%s-%d.log" % (LOGS, system, case, number), "w") as f:
             f.write(log)
@@ -431,7 +445,7 @@ def main(argv=None):
     a.add_argument("--host", default="lemlab")
     a.add_argument("--modules", default=HERE)
     a.add_argument("what", choices=["up", "build", "run", "down"])
-    a.add_argument("system", nargs="?", choices=["debian", "fedora"])
+    a.add_argument("system", nargs="?", choices=["debian", "fedora", "phoenix", "phoenix-old"], help="phoenix*: NAME-base.qcow2 and NAME-away.qcow2 in the lab's folder, installed from the image")
     a.add_argument("cases", nargs="*")
     a.add_argument("--runs", type=int, default=3)
     a = a.parse_args(argv)

@@ -77,6 +77,7 @@ vm() {          # NAME KEYS-FILE: a Debian 13 VM with its fixed address; the key
     vh "set -e; cd $D; qemu-img create -q -f qcow2 -b $IMAGES/debian-13.qcow2 -F qcow2 $n.qcow2 24G; rm -rf seed-$n; mkdir seed-$n; cd seed-$n
         printf 'instance-id: $N-$n\nlocal-hostname: $n\n' > meta-data
         { printf '#cloud-config\ndisable_root: false\nssh_pwauth: false\nssh_authorized_keys:\n'; sed 's/^/  - /'; } > user-data
+        $(cat "$top/tests/drills/seed-host-key.sh")
         printf 'version: 2\nethernets:\n  lan:\n    match: {macaddress: \"$mac\"}\n    addresses: [$a/24]\n    routes: [{to: default, via: ${a%.*}.1}]\n    nameservers: {addresses: [${a%.*}.1]}\n$m2' > network-config
         xorriso -as mkisofs -quiet -output ../seed-$n.iso -volid cidata -joliet -rock user-data meta-data network-config
         virt-install --connect qemu:///system --name $N-$n --memory ${MB[$n]} --vcpus ${CPUS[$n]} --cpu host-passthrough --osinfo linux2022 --graphics none \
@@ -148,7 +149,7 @@ node() {        # NAME MODULES [lan]: written into the fleet file (lan: the admi
     quiet: [disk-plain]
 YAML
 }
-adopted() { on "$1" 'test -d /home/user/docker' >/dev/null 2>&1 || k adopt $F "$1" --as "root@${IP[$1]}" --new-host-key > "$LOGS/adopt-$1.log" 2>&1 </dev/null; check $? "$1 is adopted"; }
+adopted() { on "$1" 'test -d /home/user/docker' >/dev/null 2>&1 || k adopt $F "$1" --as "root@${IP[$1]}" --new-host-key --fingerprint "$(vh "cat $D/seed-$1/fingerprint")" > "$LOGS/adopt-$1.log" 2>&1 </dev/null; check $? "$1 is adopted"; }
 
 own_control() { # quince's control node runs this checkout: the release's image with the checkout's files over it, by the same name
     (cd "$top" && git ls-files -z -- . ':!tests' ':!docs' ':!gui' ':!notes' | tar c --null -T - 2>/dev/null) | on quince 'set -e; i=$(podman images --format "{{.Repository}}:{{.Tag}}" | grep server-control | head -n 1)

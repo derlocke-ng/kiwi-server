@@ -1610,6 +1610,7 @@ class TestAdopt(Base):
         """Add a machine, It runs Debian already: no terminal on the control node, so the login's
         password comes once on stdin; ssh asks a helper that reads it from RAM, sudo takes it on its
         stdin; nothing of it stays."""
+        self.enterContext(remote.setup_key("192.168.2.40", [KEY]))
         h = self.host(role="node", quiet=["disk-plain"])    # its disk is not encrypted, and a person accepted that
         calls, seen = [], {}
 
@@ -1636,6 +1637,7 @@ class TestAdopt(Base):
         self.assertFalse(any("s3cret" in " ".join(map(str, argv)) for argv, _kw in calls))   # never on a command line
 
     def test_a_blank_password_uses_the_key_and_never_prompts(self):
+        self.enterContext(remote.setup_key("192.168.2.40", [KEY]))
         h = self.host(role="node", quiet=["disk-plain"])
         calls = []
 
@@ -1674,6 +1676,7 @@ class TestAdopt(Base):
         """No secret goes to a machine whose disk is not encrypted (docs/security.md, Encrypted disks):
         the machine itself is asked with the first login, and one that says `none` is left as it was,
         unless a person accepted that for it. A disk in LUKS needs no acceptance."""
+        self.enterContext(remote.setup_key("192.168.2.40", [KEY]))
         def take(host, disk):
             calls = []
 
@@ -1762,6 +1765,9 @@ class TestAdopt(Base):
         tgt = adoptmod.run_coreos(self.coreos_host(), "core@192.168.1.30", "echo role\n", key="/starter/id_ed25519", runner=runner)
         self.assertEqual(tgt, "core@192.168.1.30")
         self.assertEqual(len(calls), 3)
+        for argv, _data in calls:
+            self.assertIn("ServerAliveInterval=10", argv)
+            self.assertIn("ServerAliveCountMax=12", argv)
         self.assertIn("cryptsetup status root", calls[0][0][-1])
         self.assertIn("/starter/id_ed25519", calls[1][0])
         self.assertIn("BatchMode=yes", calls[1][0])
@@ -20090,7 +20096,7 @@ class TestControl(StoreBase):
         self.assertTrue(c.login("another long password", "1.1.1.2"))
         self.assertFalse(c.locked())
         self.assertEqual(c.rotation(), {"pending": [], "last": None, "seed_pending": [], "seed_last": None, "machine_pending": [], "machine_last": None, "seed_desktops": [],
-                                        "seed_left": [], "seed_off": [], "rings": [], "ca": None, "wireguard": []})
+                                        "seed_left": [], "seed_off": [], "rings": [], "ca": None, "wireguard": [], "boot_pcs": []})
         write(os.path.join(self.tmp, "secrets", "rotation.json"),
               json.dumps({"ssh": {"done": ["a"]}, "seed": {"done": []}, "last": {"seed": "2026-11-13T10:00:00"}}))
         with mock.patch.object(c, "fleet_info", lambda **_k: {"hosts": [{"name": "a"}, {"name": "b"}]}):
@@ -20098,7 +20104,7 @@ class TestControl(StoreBase):
             self.assertEqual(rot.pop("seed_left"), [])           # (while one is under way, seed_pending is the list)
             self.assertEqual(rot.pop("seed_off"), [])
             self.assertEqual(rot, {"pending": ["b"], "last": None, "seed_pending": ["a", "b"],
-                                            "seed_last": "2026-11-13T10:00:00", "machine_pending": [], "machine_last": None, "seed_desktops": [], "rings": [], "ca": None, "wireguard": []})
+                                            "seed_last": "2026-11-13T10:00:00", "machine_pending": [], "machine_last": None, "seed_desktops": [], "rings": [], "ca": None, "wireguard": [], "boot_pcs": []})
         self.assertEqual(c.argv("rotate-seed", ["b"])[-7:], ["rotate", self.f.path, "seed", "--asked", config.Fleet.load(self.f.path).seed_id(), "--waive", "b"])
         self.assertEqual(c.argv("rotate", ["b"])[-5:], ["rotate", self.f.path, "ssh", "--waive", "b"])   # the page's Leave out
         self.assertEqual(c.argv("rotate-ring", [], module="house")[-4:], ["rotate", self.f.path, "ring", "house"])
@@ -23869,6 +23875,8 @@ class TestWeb(WebBase):
             def __init__(self, end):
                 self.answers = [(200, {"text": "adopting deb\n", "offset": 13, "state": "running"}),
                                 (200, {"text": "", "offset": 13, "state": end})]
+                if end == "failed":                                     # (asked once more: was it the SSH host key, still to be confirmed?)
+                    self.answers.append((200, {"state": end, "error": "no route to the machine"}))
 
             def call(self, method, where, body=None):
                 return self.answers.pop(0)

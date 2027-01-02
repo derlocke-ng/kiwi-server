@@ -330,9 +330,9 @@ def safe():
     print(machine(T["home"], "sudo podman exec kn-control kiwi-server recovery /fleet/fleet.yaml 2>&1 | sed '/^Scenarios/,$d'"))
 
 
-def adopted(address, preset, apps, name, site=""):
+def adopted(address, preset, apps, name, fingerprint):
     """A machine that runs Debian already, taken in as Kiwi does it (POST /api/machines/adopt)."""
-    s, r = call("POST", "/api/machines/adopt", {"kind": "home", "address": address, "login": "root", "password": os.environ.get("LAB_PASSWORD", "kiwilab1"),
+    s, r = call("POST", "/api/machines/adopt", {"kind": "home", "fingerprint": fingerprint, "address": address, "login": "root", "password": os.environ.get("LAB_PASSWORD", "kiwilab1"),
                                                 "preset": preset, "modules": apps, "name": name, "gateway": address.rsplit(".", 1)[0] + ".1",
                                                 "plain": True})
     if s != 200:
@@ -355,13 +355,22 @@ def wait(jid, most=1500):
 def fresh(vm, address, disk):
     """An older lab machine (lab-vm.sh) with a new Debian disk for this run only; its own disk stays as it is."""
     lab_d = "/mnt/nvme_2tb/share/virt/kiwi-lab"
+    with open(os.path.join(HERE, "seed-host-key.sh")) as f:
+        seed = f.read()
+    old = vm.replace("kiwi-lab-", "")
+    fp = on("set -e; cd %(D)s; mkdir -p seed-%(disk)s; cd seed-%(disk)s; cp %(L)s/seed-%(old)s/{user-data,meta-data,network-config} .; "
+            "rm -f host host.pub; %(seed)s\nxorriso -as mkisofs -quiet -output ../seed-%(disk)s.iso -volid cidata -joliet -rock "
+            "user-data meta-data network-config 2>/dev/null; cat fingerprint" % dict(D=D, L=lab_d, disk=disk, old=old, seed=seed))
+    if not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", fp):
+        sys.exit("The VM host did not report the machine's SSH host key.")
     say(on("%(V)s destroy %(vm)s >/dev/null 2>&1; cp %(L)s/debian-13.qcow2 %(D)s/%(disk)s.qcow2 && qemu-img resize %(D)s/%(disk)s.qcow2 20G >/dev/null; "
-           "%(V)s dumpxml --inactive %(vm)s | sed 's#%(L)s/%(old)s.qcow2#%(D)s/%(disk)s.qcow2#' > %(D)s/%(disk)s.xml; %(V)s create %(D)s/%(disk)s.xml | head -1"
+           "%(V)s dumpxml --inactive %(vm)s | sed 's#%(L)s/%(old)s.qcow2#%(D)s/%(disk)s.qcow2#;s#%(L)s/seed-%(old)s.iso#%(D)s/seed-%(disk)s.iso#' > %(D)s/%(disk)s.xml; %(V)s create %(D)s/%(disk)s.xml | head -1"
            % {"V": V, "vm": vm, "L": lab_d, "D": D, "disk": disk, "old": vm.replace("kiwi-lab-", "")}))
     for _ in range(40):
         if "status: done" in lab(address, "cloud-init status"):
-            return
+            return fp
         time.sleep(6)
+    sys.exit("The lab machine did not finish starting.")
 
 
 def save(host, values):
@@ -396,8 +405,8 @@ def keeps(*hosts):
 
 def grow2():
     """The guide's "Add a second machine on site": lychee runs Debian already and is adopted. Backups both ways."""
-    fresh("kiwi-lab-deb2", "10.79.0.21", "second")
-    adopted("10.79.0.21", "minimal", ["reverse-proxy", "paste", "backup", "backup-server"], "lychee")
+    fp = fresh("kiwi-lab-deb2", "10.79.0.21", "second")
+    adopted("10.79.0.21", "minimal", ["reverse-proxy", "paste", "backup", "backup-server"], "lychee", fp)
     say("%s backs up to lychee too:" % T["node"], job({"action": "backup-to", "hosts": [T["node"], "lychee"]}))
     after()
     say("paste on lychee, from the phone:", ask("/", "paste.lychee.home"))
@@ -408,10 +417,10 @@ def grow3():
     """The guide's "Add a machine at another place": plum, at a friend's, is gateway and backup server there."""
     say("lychee goes:", job({"action": "remove", "hosts": ["lychee"]}))
     on("%s destroy kiwi-lab-deb2" % V)
-    fresh("kiwi-lab-gateb", "192.168.122.251", "friend")
+    fp = fresh("kiwi-lab-gateb", "192.168.122.251", "friend")
     lab("192.168.122.251", "export DEBIAN_FRONTEND=noninteractive; which nft >/dev/null || { apt-get -qq update; apt-get -qq -y install nftables; } >/dev/null 2>&1")
     translated("192.168.122.251")
-    adopted("192.168.122.251", "gateway", ["dns", "dhcp-relay", "reverse-proxy", "gateway", "backup-server"], "plum")
+    adopted("192.168.122.251", "gateway", ["dns", "dhcp-relay", "reverse-proxy", "gateway", "backup-server"], "plum", fp)
     save("plum", {"network.site": "friend"})
     say("%s backs up to plum too:" % T["node"], job({"action": "backup-to", "hosts": [T["node"], "plum"]}))
     after()

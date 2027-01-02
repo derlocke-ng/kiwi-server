@@ -37,6 +37,10 @@ Only a node with the **Gateway** app takes its LAN into the VPN. The command sto
 node without it. Turn on Gateway on that node, apply it, then run the command again. The
 same goes for the static route of a FritzBox or any other router.
 
+Two kinds of node are not covered yet: one whose LAN comes in through Open vSwitch, and one
+that is itself an LXC container. There the LAN still gets into the VPN without Gateway. Use
+a Linux bridge, or a virtual machine instead of the container.
+
 Copy the output to the router and run it:
 
 ```sh

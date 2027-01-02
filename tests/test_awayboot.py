@@ -585,7 +585,7 @@ fi''')
 
 
 # What phoenix-desktop's image has a copy of, by the first 16 digits of its checksum
-IMAGE = "0eeaf1327b223a7d"
+IMAGE = "4469f3f04d449377"
 
 
 class TestTheScripts(unittest.TestCase):

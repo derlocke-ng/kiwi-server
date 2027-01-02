@@ -1072,7 +1072,8 @@ class TestAMastersRestartFromAComputer(Base):
     def power(self, *args, forward=True, **env):
         out, err = io.StringIO(), io.StringIO()
 
-        def to_control(fleet, action, hosts, part):
+        def to_control(fleet, action, hosts, part, at=""):
+            self.assertEqual(at, "no-unlock" if "--no-unlock" in args else "")
             if forward:
                 self.sent.append((action, list(hosts)))
             return forward

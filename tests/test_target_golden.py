@@ -174,11 +174,26 @@ class TestTargetGolden(unittest.TestCase):
         os.makedirs(cache, exist_ok=True)
         said = io.StringIO()
         with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
-            cli.Renderer(self.fleet, self.roles, out, self.tools, {}).build(host, cache)
+            built = cli.Renderer(self.fleet, self.roles, out, self.tools, {}).build(host, cache)
+        self.assertIsNotNone(cli.mediaexpiry.created(built.iso))
+        tracked = json.loads(util.read_text(built.iso + cli.mediaexpiry.END))["files"]
+        if host.target == "armbian":
+            self.assertIn(os.path.basename(built.iso) + ".sha256", tracked)
+        else:
+            for suffix in (".iso.id", ".iso.install"):
+                self.assertIn(host.name + suffix, tracked)
+            for suffix in ((".preseed.cfg", ".kiwi-server/role.sh", ".kiwi-server/authorized_keys", ".kiwi-server/media-id")
+                           if host.target == "debian" else (".bu", ".ign")):
+                self.assertIn(host.name + suffix, tracked)
         files = {}
         for folder, _dirs, names in os.walk(out):
             for name in names:
                 p = os.path.join(folder, name)
+                if name.endswith(cli.mediaexpiry.END):  # creation time and file identities differ on every run
+                    self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
+                    note = json.loads(util.read_text(p))
+                    self.assertIn(name.removesuffix(cli.mediaexpiry.END), note["files"])
+                    continue
                 files["%s %04o" % (os.path.relpath(p, out), os.stat(p).st_mode & 0o777)] = self.clean(util.read_text(p))
         return files, "\n".join(self.tools.said + ["", "said:"] + self.clean(said.getvalue()).splitlines()) + "\n"
 

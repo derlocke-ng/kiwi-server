@@ -100,7 +100,7 @@ def services(fleet, share=None):
 def signed_names(short, alias, more=()):
     """The names a linked network's CA signs for a machine under `alias`, what it calls the other network: the machine's, those of
     its apps, and `more` of its web server's (services). All of them lie under that one name."""
-    return ["%s.%s" % (short, alias), "*.%s.%s" % (short, alias)] + ["%s.%s" % (n, alias) for n in more]
+    return ["%s.%s" % (short, alias), "*.%s.%s" % (short, alias)] + ["%s.%s" % (n, alias) for n in more if len(n) + len(alias) < certs.NAME_MAX]
 
 
 def _our_alias(fleet):

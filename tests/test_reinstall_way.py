@@ -25,6 +25,23 @@ class TestWay(unittest.TestCase):
         (r,) = fleetstate.read(self.w.d)["server_installs"].values()
         return r
 
+    def test_the_copy_holds_the_image_until_the_installer_starts(self):
+        import kiwi_test
+        iso = os.path.join(self.w.d, "output", "gate", "gate.iso")
+        copy, ssh = reinstall._copy, reinstall._ssh
+
+        def send(*args):
+            kiwi_test.check_media_lock(self, iso, True)
+            return copy(*args)
+
+        def start(*args, **kw):
+            if kw.get("stdin"):
+                kiwi_test.check_media_lock(self, iso, False)
+            return ssh(*args, **kw)
+
+        with mock.patch.object(reinstall, "_copy", send), mock.patch.object(reinstall, "_ssh", start):
+            self.installed()
+
     def test_installed_and_proven(self):
         num = None
         util.write_text(os.path.join(self.w.d, "secrets", "known_hosts"), "%s %s\nvpn.example.test %s\n192.0.2.9 %s\n" % (

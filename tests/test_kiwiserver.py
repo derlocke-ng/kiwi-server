@@ -2014,7 +2014,7 @@ class TestAdopt(Base):
             self.assertEqual(r.returncode, rc, r.stderr)
             did = util.read_text(os.path.join(work, "did")).splitlines()
             self.assertEqual(did[-2:], ["role", "systemctl start --no-block kiwi-agent.service"])
-        self.assertIn("bash /var/lib/kiwi-server/role.sh --force", cli.self_apply())
+        self.assertIn("bash /var/lib/kiwi-server/role.sh --force", cli.self_apply(follow=True))
         # its fixed address at home, last, when its card has another (it came in a lost machine's place, 16 Dec 2026)
         write(os.path.join(work, "bin", "ip"), "#!/bin/bash\necho '2: enp1s0    inet 10.79.0.121/24 brd 10.79.0.255'\n")
         write(os.path.join(work, "bin", "kiwi-stack"), '#!/bin/bash\necho "kiwi-stack $*" >> %s/did\nexit 4\n' % work)
@@ -2023,8 +2023,10 @@ class TestAdopt(Base):
 
         def moved(address, role="true"):
             os.unlink(os.path.join(work, "did"))
-            cmd = cli.self_apply(role=role, address=(address, "10.79.0.1", ["10.79.0.1", "1.1.1.1"]))
-            r = subprocess.run(["bash", "-c", cmd.replace("/usr/local/bin/kiwi-stack", "kiwi-stack")], env=env, capture_output=True, text=True)
+            text = remote.unit_text
+            with mock.patch.object(remote, "unit_text", lambda s: text(s.replace("/usr/local/bin/kiwi-stack", "kiwi-stack"))):
+                cmd = cli.self_apply(role=role, address=(address, "10.79.0.1", ["10.79.0.1", "1.1.1.1"]))
+            r = subprocess.run(["bash", "-c", cmd], env=env, capture_output=True, text=True)
             return r.returncode, [x for x in util.read_text(os.path.join(work, "did")).splitlines() if x.startswith("kiwi-stack")]
         self.assertEqual(moved("10.79.0.119/24"), (0, ["kiwi-stack address 10.79.0.119/24 10.79.0.1 10.79.0.1 1.1.1.1"]))
         self.assertEqual(moved("10.79.0.121/24"), (0, []))          # it has it
@@ -2226,14 +2228,14 @@ class TestAdopt(Base):
         self.assertNotIn("was left behind", did)
         self.assertEqual((named(), os.path.exists(note)), ("2.1.0", False))
         # in what the control node's machine runs: noted before the role, looked at after it however it ended, and after the update
-        cmd = cli.self_apply(True, role="the-role")
+        cmd = cli.self_apply(True, role="the-role", follow=True)
         look = cli.OWN_LOOK
         self.assertIn("kiwi-own-guard now", look)
         self.assertLess(cmd.index("own_note\n"), cmd.index("the-role"))
         self.assertLess(cmd.index("the-role"), cmd.index(look))
         self.assertLess(cmd.index(look), cmd.index("kiwi-stack update"))
         self.assertLess(cmd.index("kiwi-stack update"), cmd.rindex(look))
-        self.assertNotIn("kiwi-own-guard", cli.self_apply(False, role="the-role"))
+        self.assertNotIn("kiwi-own-guard", cli.self_apply(False, role="the-role", follow=True))
 
     def test_ssh_config_leads_a_masters_name_to_its_public_address(self):
         """A master's name is its VPN server's address on the mesh, where no sshd answers (`ssh sorbet`
@@ -12974,7 +12976,7 @@ class TestUnlock(Base):
             with self.subTest(via=via, earlier=earlier), mock.patch.object(remote, "KNOWN_HOSTS", "/nowhere/known_hosts"), \
                     mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: True), mock.patch.object(luks, "at_first_boot", lambda _h: True), \
                     mock.patch.object(luks, "earlier_keys", lambda _h: earlier), mock.patch.object(luks, "shown_key", luks.one_time_key), \
-                    mock.patch.object(unlock, "ways_in", lambda *_a, **_k: [("192.0.2.9", 2222, via)]), mock.patch.object(unlock, "_not_sure", lambda *_a: False):
+                    mock.patch.object(unlock, "ways_in", lambda *_a, **_k: [("192.0.2.9", 2222, via)]), mock.patch.object(unlock, "_not_sure", lambda *_a, **_k: False):
                 self.assertTrue(unlock.type_key(h, runner=runner, sleep=lambda s: None))
             self.assertEqual(seen, [(first, "[192.0.2.9]:2222 ssh-ed25519 AAAAmine\n")])
             self.assertEqual(util.read_text(pinned), "[192.0.2.9]:2222 ssh-ed25519 AAAAmine\n")
@@ -19890,6 +19892,9 @@ class TestPrivacy(StoreBase):
             c.audit("admin", "within the hour")                         # looked half an hour ago: not again yet
             self.assertIn("192.0.2.8", util.read_text(path))
             now[0] += 1800
+            with mock.patch("kiwiserver.auditchain.alone", lambda p: contextlib.nullcontext(False)):
+                c.audit("admin", "beside a command")                    # (that one may write this moment: its line is not lost with the old ones)
+                self.assertIn("192.0.2.8", util.read_text(path))
             c.audit("admin", "an hour later")
             self.assertNotIn("192.0.2.8", util.read_text(path))
         with mock.patch.object(c, "locked", lambda: True):              # locked: the fleet cannot be read, nothing goes
@@ -30449,8 +30454,10 @@ class TestFirstRunPage(StoreBase):
         self.assertTrue(pieces.read_sums(self.c.pieces_dir, name))
         made = self.c._made_at[name]
 
-        def task(action="apply", hosts=(name,), at=1, state="ok"):
+        def task(action="apply", hosts=(name,), at=1, state="ok", ended=None):
             job = {"id": "j", "action": action, "hosts": list(hosts), "state": state, "started": made + at if at is not None else None}
+            if ended is not None:
+                job["ended"] = made + ended
             return mock.patch.object(self.c, "jobs", lambda *a: [job])
         with mock.patch.object(self.c, "publish", lambda *a, **k: None):            # (the new ones are not made yet)
             with task():
@@ -30464,11 +30471,26 @@ class TestFirstRunPage(StoreBase):
                                             ((name,), "apply", -1, True), ((name,), "apply", None, True)):
                 with self.subTest(action=action, hosts=hosts, at=at), task(action, hosts, at):
                     self.assertEqual(bool(self.c.want(name)), want)
+            # made while the task ran: it can have changed the network after that (a new VPN key: the agent put the old one back)
+            for state, ended, want in (("running", None, False), ("ok", 2, False), ("failed", 2, False), ("ok", -1, True)):
+                with self.subTest("made while it ran", state=state, ended=ended), task(at=-3, state=state, ended=ended):
+                    self.assertEqual(bool(self.c.want(name)), want)
+                    self.assertFalse(self.c._older_than_its_task(other))
+        # another machine's pieces cannot be made: this one's are of the network as it is, and a backup that runs for hours holds them not
+        lines, run = "%s %s %s\n" % (name, "a" * 64, "b" * 64), subprocess.run
+
+        def half(argv, **kw):
+            return mock.Mock(returncode=1, stdout=lines, stderr="error: no bundle for: %s" % other) if "pieces" in argv else run(argv, **kw)
+        with mock.patch.object(controlmod.subprocess, "run", half), task("backup", (), -3, "running"):
+            self.c.publish(wait=True)
+            self.assertNotEqual(self.c._pieces_stamp, (self.c._gen, self.c._rev(), tuple(self.c.kiwi)))
+            self.assertFalse(self.c._older_than_its_task(name))
+            self.assertTrue(self.c._older_than_its_task(other))
         with task(at=0):
             self.c.publish(wait=True)
             self.assertGreater(self.c._made_at[name], made)
             util.write_text(path, util.read_text(path) + "\n# and again\n", 0o600)
-            self.assertTrue(self.c.want(name))                                      # (made since that task began: they have what it gave)
+            self.assertTrue(self.c.want(name))                                      # (made since that task ended: they have what it gave)
 
     @unittest.skipUnless(have("openssl") and have("curl") and have("flock") and have("logger"), "openssl, curl, flock or logger not installed")
     def test_a_machine_fetches_its_pieces_and_applies_them_by_itself(self):

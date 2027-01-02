@@ -154,9 +154,12 @@ holder=''
 holds() {       # what may come over the link and go into it belongs to the key of the other master that shook hands last: its own
     # address and those of this master's own peers. Nothing else of the VPN: one that is cut off here does not come in by the
     # other master, which may not know it yet, nor does an address that only the other one has given away
-    local k at best='' most=-1 may="$other/32"
+    local k at tie best='' most=-1 may="$other/32"
     while read -r k at; do
-        case " $key $next " in *" $k "*) if (( at > most )) || { (( at == most )) && [ "$k" = "$key" ]; }; then best=$k; most=$at; fi ;; esac
+        # Both in the same second: the other master went over to its next key as its session under the old one was renewed. The old
+        # key would keep the link then, with nobody behind it, until the next handshake in two minutes
+        if (( at )); then tie=${next:-$key}; else tie=$key; fi
+        case " $key $next " in *" $k "*) if (( at > most )) || { (( at == most )) && [ "$k" = "$tie" ]; }; then best=$k; most=$at; fi ;; esac
     done < <(wg show "$link" latest-handshakes 2>/dev/null)
     while read -r k; do [ -z "$k" ] || [ "$k" = "$other" ] || may+=",$k/32"; done < <(printf '%s\n' "${!ours[@]}" | sort)
     if [ -z "$best" ] || [ "$best $may" = "$holder" ]; then return 0; fi

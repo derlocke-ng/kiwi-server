@@ -43,6 +43,7 @@ class TestTheLoop(unittest.TestCase):
         self.w("reply", "#!/bin/bash\n{ cat; sleep .1; echo \" $*\"; } >> %s/replied\nrm -f %s/ask/ask.1\n" % (self.t, self.t))
         text = awayboot.LOOP
         for a, b in (("/run/systemd/ask-password", "/ask"), ("/run/kiwi-away", "/run/kiwi-away"), ("/run/NetworkManager", "/run/NetworkManager"),
+                     ("/proc/mounts", "/mounts"), ("/sys/class/iscsi_session", "/iscsi"), ("/sys/class/nvme", "/nvme"), ("/sys/block", "/block"),
                      ("/run/net-", "/run/net-"), ("/sys/class/net", "/net"), ("/usr/lib/systemd/systemd-reply-password", "/reply"), ("/etc/resolv.conf", "/resolv"),
                      (awayboot.DIR, "/files")):
             self.assertIn(a, text)
@@ -329,6 +330,52 @@ class TestTheLoop(unittest.TestCase):
         self.assertIn("[ipv6]\nmethod=auto\nroute-metric=5000", self.read("run/NetworkManager/system-connections/kiwi-away-phone.nmconnection"))
         self.run_loop("stop", seconds=1)
         self.assertEqual(os.listdir(at), [])
+
+    def brought(self):
+        """Its NetworkManager has one card by our connection and another one by the person's own."""
+        os.makedirs(self.t + "/run/kiwi-away")
+        os.makedirs(self.t + "/run/NetworkManager/devices")
+        os.makedirs(self.t + "/run/NetworkManager/system-connections")
+        self.w("run/kiwi-away/nm", "")
+        self.card("enp1s0", 1, 2)
+        self.card("enp2s0", 1, 3)
+        uuid = re.search("(?m)^uuid=(.*)$", awayboot.LAN).group(1)
+        self.assertEqual(re.search("(?m)^uuid=(.*)$", awayboot.PHONE).group(1)[:-1], uuid[:-1])
+        self.w("run/NetworkManager/devices/2", "[device]\nmanaged=true\nconnection-uuid=%s\n" % uuid)
+        self.w("run/NetworkManager/devices/3", "[device]\nconnection-uuid=bfd230ea-b8ad-4c2e-8b52-3e2c846cbe52\n")
+        self.w("run/NetworkManager/system-connections/kiwi-away-lan.nmconnection", awayboot.LAN)
+
+    def test_our_card_loses_its_addresses_and_no_other(self):
+        """systemd ends NetworkManager first: the card kept its address, and the running system had no DNS servers and left the person's own
+        profile unused (tests/drills/pc-boot-ssh-vm.py)."""
+        self.brought()
+        self.run_loop("stop", seconds=1)
+        self.assertEqual([x for x in self.read("ip").splitlines() if "flush" in x or "link" in x], ["addr flush dev enp1s0"])
+        self.assertEqual(os.listdir(self.t + "/run/NetworkManager/devices"), ["3"])
+        self.assertEqual(os.listdir(self.t + "/run/NetworkManager/system-connections"), [])
+        self.assertFalse(os.path.exists(self.t + "/run/kiwi-away/nm"))
+
+    def test_it_waits_for_the_notes_of_a_networkmanager_that_ends(self):
+        self.brought()
+        os.rename(self.t + "/run/NetworkManager/devices/2", self.t + "/note")
+        self.w("bin/systemctl", '#!/bin/bash\necho x >> %s/turns\n[ "$(wc -l < %s/turns)" -lt 4 ] && { echo deactivating; exit; }\n'
+               'mv %s/note %s/run/NetworkManager/devices/2; echo inactive\n' % ((self.t,) * 4))
+        self.run_loop("stop", seconds=2)
+        self.assertIn("addr flush dev enp1s0", self.read("ip"))
+
+    def test_a_system_on_the_network_keeps_its_cards(self):
+        for path, text in (("mounts", "srv:/root /sysroot nfs4 rw 0 0\n"), ("iscsi/session1", ""), ("nvme/nvme0/transport", "tcp\n"), ("block/nbd0/pid", "7\n")):
+            with self.subTest(path):
+                self.brought()
+                os.makedirs(os.path.dirname(os.path.join(self.t, path)), exist_ok=True)
+                self.w(path, text)
+                self.run_loop("stop", seconds=1)
+                self.assertNotRegex(self.read("ip"), "flush|down")
+                self.assertNotIn("nmcli", self.read("said"))
+                for d in ("run", "net", path.split("/")[0]):
+                    d = os.path.join(self.t, d)
+                    shutil.rmtree(d) if os.path.isdir(d) else os.unlink(d)
+                os.makedirs(self.t + "/net")
 
     def test_home_with_such_a_port_beside_one_that_is_gone(self):
         """A USB LAN adapter, a Tang server at home on 7675 under a name, and another one that does not answer: its port alone made the one that

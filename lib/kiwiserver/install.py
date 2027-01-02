@@ -300,7 +300,7 @@ def _check_attached(client, sid, key):
         raise KiwiError("Server %s no longer has %s attached. Check its install media at %s before starting it." % (sid, key, client.name))
 
 
-def _boot(client, server, iso_path, key, say, check, sha256, check_provider, live=False, previous=None):
+def _boot(client, server, iso_path, key, say, check, sha256, check_provider, release, live=False, previous=None):
     providers.protect(server)
     sid = server["id"]
     order = server.get("bootorder") or ["HDD", "CDROM", "NETWORK"]
@@ -344,15 +344,17 @@ def _boot(client, server, iso_path, key, say, check, sha256, check_provider, liv
         except (KiwiError, OSError) as e:
             say("The server is off. Check the attached ISO before starting the server. %s may still be attached (%s)." % (key, e))
         raise
+    release()  # The last check of the local image is complete.
     # A lost power-on reply can mean the installer or the RAM master is running. Both still need their ISO.
     client.power(sid, True)
     return order, old
 
 
-def boot_live(client, server, iso_path, key, say, check, sha256, previous, check_provider=lambda restore=None: None):
+def boot_live(client, server, iso_path, key, say, check, sha256, previous, check_provider=lambda restore=None: None,
+              release=lambda: None):
     """A RAM master: its image stays attached and is what it boots, every time. A new image
     replaces the one attached before. Remove only an image we put there. It could be a person's own rescue ISO."""
-    _order, old = _boot(client, server, iso_path, key, say, check, sha256, check_provider, live=True, previous=previous)
+    _order, old = _boot(client, server, iso_path, key, say, check, sha256, check_provider, release, live=True, previous=previous)
     say("booting the OS image from RAM")
     if old and old == previous and old != key:
         try:
@@ -361,12 +363,13 @@ def boot_live(client, server, iso_path, key, say, check, sha256, previous, check
             say("the OS image before (%s) stays in %s's storage: %s" % (old, client.name, e))
 
 
-def install(client, server, iso_path, key, say, check=lambda: None, sha256=None, check_provider=lambda restore=None: None):
+def install(client, server, iso_path, key, say, check=lambda: None, sha256=None, check_provider=lambda restore=None: None,
+            release=lambda: None):
     """Upload, attach, boot from it, wait for the installer's power-off, detach,
     the disk first in the boot order again, the ISO out of the provider's store, power on.
     The caller has recorded the install already: even a lost answer to attach can leave a bootable installer."""
     sid = server["id"]
-    order, _old = _boot(client, server, iso_path, key, say, check, sha256, check_provider)
+    order, _old = _boot(client, server, iso_path, key, say, check, sha256, check_provider, release)
     started, ran = time.time(), False
     while time.time() - started < INSTALL_TIMEOUT:
         time.sleep(POLL_SECONDS)

@@ -14,6 +14,7 @@ keys) is put in place over SSH, with a key instead of a password. What only an i
 the machine's TPM until now) is kept: `apply` binds it to the network's rings and the key for the
 console, and removes the TPM (docs/design/encryption.md).
 """
+import contextlib
 import io
 import os
 import shlex
@@ -104,7 +105,10 @@ def forget_host_key(login, runner=subprocess.run):
     address = remote.address_of(login if login.startswith("ssh://") else "ssh://" + login)
     port = remote.port_of(login)
     name = address if port == 22 else "[%s]:%d" % (address, port)
-    runner(["ssh-keygen", "-R", name, "-f", remote.KNOWN_HOSTS], capture_output=True)
+    with remote.writing():
+        runner(["ssh-keygen", "-R", name, "-f", remote.KNOWN_HOSTS], capture_output=True)
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(remote.KNOWN_HOSTS + ".old")
 
 
 SSH_PASSWORD = "Enter the login password for SSH."

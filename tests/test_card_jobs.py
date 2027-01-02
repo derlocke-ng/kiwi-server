@@ -56,10 +56,10 @@ sys.exit(cli.main(sys.argv[1:]))
             "loquat": {"role": "node", "target": "armbian", "armbian": {"board": "orangepi4-lts"}, "mounts": [{"device": "LABEL=data", "at": "/mnt/data"}]}}}))
         written = []
         with mock.patch.object(card, "here", lambda: self.look), mock.patch.object(
-                card, "write", lambda *a, **k: written.append((a, k)) or {"drive": card.drives(*self.look)[0], "sum": self.sha, "raw": "", "total": MB}):
+                card, "write_open", lambda *a, **k: written.append((a, k)) or {"drive": card.drives(*self.look)[0], "sum": self.sha, "raw": "", "total": MB}):
             self.assertIn(cli.main(["card", self.path, "loquat", CARD, "--file", self.image, "--sha256", self.sha, "--erase", "--seen", self.mark]), (0, None))
         (a, k), = written
-        self.assertEqual((a[1], k["seen_as"], k["sha256"]), (CARD, self.mark, self.sha))
+        self.assertEqual((a[0][:2], a[1], k["seen_as"]), ((MB, self.sha), CARD, self.mark))
         self.assertIn("data", " ".join(k["known"]))
 
     def test_each_ordered_job_makes_a_command(self):
@@ -99,13 +99,46 @@ sys.exit(cli.main(sys.argv[1:]))
         with self.assertRaises(util.KiwiError):
             self.c.argv("card", ["loquat", "lime"], CARD, "seen-" + self.mark)
 
+    def test_card_keeps_an_expired_image_from_the_question_through_the_write(self):
+        from kiwiserver import mediaexpiry
+        root = os.path.join(self.folder, "output")
+        util.write_text(self.path, "hosts: {loquat: {target: armbian, armbian: {board: odroidm1}}}\n")
+        mediaexpiry.record(root, "loquat", self.image, made=1)
+        argv = ["card", self.path, "loquat", CARD]
+
+        def confirm(question):
+            mediaexpiry.sweep(root)
+            self.assertTrue(os.path.isfile(self.image))
+            return "sda"
+
+        def write(drive, chunks, total, **kw):
+            mediaexpiry.sweep(root)
+            self.assertTrue(os.path.isfile(self.image))
+            self.assertEqual(b"".join(chunks), b"i" * MB)
+            return self.sha
+
+        with mock.patch.object(card, "here", return_value=self.look), mock.patch.object(card, "write_here", write), \
+                mock.patch.object(util, "say"), mock.patch.object(util, "error"), mock.patch.object(sys.stdin, "isatty", return_value=True), \
+                mock.patch("builtins.input", side_effect=confirm) as ask, mock.patch.object(card, "_checked_image", wraps=card._checked_image) as check:
+            self.assertEqual(cli.main(argv), 0)
+            ask.assert_called_once()
+            check.assert_called_once()
+        self.assertFalse(os.path.exists(self.image))
+
+    def test_an_unconfirmed_card_never_checks_expiry(self):
+        util.write_text(self.path, "hosts: {loquat: {target: armbian, armbian: {board: odroidm1}}}\n")
+        with mock.patch.object(sys.stdin, "isatty", return_value=False), mock.patch.object(util, "error"), \
+                mock.patch.object(cli.mediaexpiry, "local") as cleanup:
+            self.assertEqual(cli.main(["card", self.path, "loquat", CARD]), 1)
+            cleanup.assert_not_called()
+
     def test_cli_build_sum_cannot_be_overridden(self):
         fleet = mock.Mock(dir=self.folder, path=self.path, raw={})
         board = mock.Mock(target="armbian", cfg={"armbian": {}})
         board.name = "loquat"
         fleet.select.return_value = [board]
         util.write_text(self.image + ".sha256", "0" * 64)
-        with mock.patch.object(cli, "load", return_value=(fleet, None, None)), mock.patch.object(card, "write") as writer:
+        with mock.patch.object(cli, "load", return_value=(fleet, None, None)), mock.patch.object(card, "write_open") as writer:
             for extra in ([], ["--file", self.image, "--sha256", self.sha]):
                 args = cli.build_parser().parse_args(["card", self.path, "loquat", CARD, "--erase", "--seen", self.mark] + extra)
                 with self.assertRaisesRegex(util.KiwiError, "SHA-256"):
@@ -176,12 +209,13 @@ sys.exit(cli.main(sys.argv[1:]))
         board.name = "loquat"
         out = cli.Outputs(self.folder, board, os.path.join(self.folder, "output"))
         util.write_text(out.script, "KS_STACK=0\n")
-        renderer = mock.Mock()
-        renderer.render.return_value = (out, None)
+        renderer = cli.Renderer(mock.Mock(defaults={}), {}, self.folder, None, mock.Mock(), os.path.dirname(out.media))
+        renderer.render = mock.Mock(return_value=(out, [out.script]))
         def made(*args):
             util.write_bytes(out.iso, b"z" * MB, 0o600)
         with mock.patch.object(cli.isomod, "room_for"), mock.patch.object(cli.armbian_t, "base_image"), mock.patch.object(cli.armbian_t, "image", made):
-            cli.Renderer.build(renderer, board, self.folder)
+            renderer.build(board, self.folder)
+        self.assertIsNotNone(cli.mediaexpiry.created(out.iso))
         digest = hashlib.sha256(b"z" * MB).hexdigest()
         self.assertEqual(card.build_sum(out.iso), digest)
         api = mock.Mock()

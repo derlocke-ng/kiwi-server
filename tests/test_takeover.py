@@ -762,6 +762,7 @@ class TestEveryFile(unittest.TestCase):
              "pieces", "offboard.json", "roles.json", "keys-change",
              "opened.json",        # who unlocked each machine at its last start: known after a takeover too
              "updates-skip.json",  # Not this time: without it a takeover would tell the machines that it is off again
+             "reset-links.json",   # who was told of a reset link: the person still sees the line after a takeover
              "data-shape"}         # which release wrote the data: it says so of the data, wherever that lies
 
     @staticmethod
@@ -815,7 +816,7 @@ class TestItWaits(Two):
     def test_no_timer_starts_anything_before_it_is_confirmed(self):
         self.assertEqual(sorted(set(self.round(self.c, "quince may be the control node"))), ["refresh_status", "tell"])
         did = self.round(self.c, "")        # the same round once it is sure: they all run
-        self.assertTrue({"rotation_tick", "offboarding", "roles_tick", "copy_tick", "sweep_soon", "refresh_status"} <= set(did), did)
+        self.assertTrue({"rotation_tick", "offboarding", "roles_tick", "copy_tick", "sweep_soon", "refresh_status", "media_tick"} <= set(did), did)
 
 
 class TestAnOffboarding(Two):

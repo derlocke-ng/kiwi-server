@@ -799,14 +799,20 @@ class TestTheMedia(keys.TestTheInstallMedia):
             os.chmod(os.path.join(self.t, "bin", name), 0o755)
         write(os.path.join(self.t, "guard.sh"), "exit 0\n")
         both, own, mine = "/dev/kwa\n/dev/kwb\n", "/dev/kwa\n", "echo ' /dev/kwa '"
+        write(os.path.join(self.t, "kwb"), "")
+        os.makedirs(os.path.join(self.t, "names"))
+        os.symlink("../kwb", os.path.join(self.t, "names", "ata-SYSTEM"))
         for disk, data, there, check, goes_on in (
                 ("auto", True, both, mine, "/dev/kwb"), ("/dev/kwb", True, both, mine, True),
                 *[(d, True, both, c, False) for d in ("auto", "/dev/kwb") for c in ("exit 1", mine + "; exit 3", None)],
                 ("auto", True, both, "exit 0", False),                          # (it says yes and names none)
                 ("auto", True, own, mine, False),                               # the data disk is the only one: the system disk failed
                 ("auto", True, both + "/dev/kwc\n", mine, False),               # it would ask, the data disk among them
-                ("auto", False, own, None, "/dev/kwa"), ("auto", False, "", None, False), ("auto", False, both, None, True)):     # no data disks: asked at the console
-            line = debian.install_disk_command(disk, data) + "; "
+                ("auto", False, own, None, "/dev/kwa"), ("auto", False, "", None, False), ("auto", False, both, None, True),      # no data disks: asked at the console
+                # by a name that stays: the partitioner gets the disk it leads to
+                ("/dev/disk/by-id/ata-SYSTEM", False, both, None, os.path.realpath(os.path.join(self.t, "kwb"))), ("/dev/disk/by-id/ata-SYSTEM", True, both, mine, os.path.realpath(os.path.join(self.t, "kwb"))),
+                ("/dev/disk/by-id/ata-SYSTEM", True, both, "exit 1", False), ("/dev/disk/by-id/ata-GONE", False, both, None, False)):
+            line = debian.install_disk_command(disk, data).replace("/dev/disk/by-id/", self.t + "/names/").replace('[ -b "$D" ]', '[ -e "$D" ]') + "; "
             write(os.path.join(self.t, "there"), there)
             if os.path.exists(os.path.join(self.t, "set")):
                 os.remove(os.path.join(self.t, "set"))

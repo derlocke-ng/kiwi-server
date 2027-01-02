@@ -39,6 +39,7 @@ _DNS_LABEL = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 CROSS = "kiwiCA.cross.pem"      # the new CA's key, signed by the old CA: while a rotation is under way
 OLD_KEY, OLD_PEM = "kiwiCA.old.key", "kiwiCA.old.pem"
 DAYS = 3650        # the CA
+NAME_MAX = 253     # characters a DNS name has at most
 CERT_DAYS = 825    # a host certificate: the longest lifetime browsers still accept
 RENEW_DAYS = 30    # a certificate is issued again when fewer days are left (renew_window)
 clock = time.time  # (the tests' clock)

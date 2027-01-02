@@ -3690,6 +3690,8 @@ class AccountsDialog(OffboardPages, Area):
             except (ValueError, IndexError):
                 answer = {}
             title, key, note = show
+            if key == "link" and told(err, err, "link-unsent", uimod.LINK_UNSENT):
+                note = uimod.LINK_UNSENT + "\n\n" + note
             if answer.get("used"):
                 note += "\n\n" + uimod.used_text(answer["used"])
             TextDialog(title, "%s\n\n%s" % (answer.get(key, ""), note), mono=False).present(self.win)
@@ -3709,6 +3711,7 @@ class AccountsDialog(OffboardPages, Area):
     def build(self, got):
         from kiwiserver import oauth
         self.remove_admin = got.get("remove_admin", {})
+        self.unreachable = got.get("admins", {}).get("unreachable")
         sign_ins = oauth.sign_ins(self.win.doc.path)
         if CLASSIC_UI:
             return self.build_classic(got, sign_ins)
@@ -3923,8 +3926,17 @@ class AccountsDialog(OffboardPages, Area):
 
     def reset_link(self, rest):
         kind, name = uimod.account_kind(rest)
-        self.act(["link", name] + self.of(kind), "A reset link for %s" % name,
-                 ("Reset link for %s" % name, "link", "Hand it to its person. It works for a day, once."))
+        place = uimod.account_link_place(name, kind == "public", self.unreachable is None or name in self.unreachable)
+
+        def make(_rest, typed):
+            args = ["link", name] + self.of(kind) + ([] if typed.get("tell") else ["--no-tell"])
+            self.act(args, "The reset link is ready.", ("Reset link", "link", uimod.link_for(name) + " " + uimod.LINK_NOTE))
+
+        col = Column()
+        col.show(self.win.ui_draw(place["parts"], local={"account-link-make": make}))
+        tb = Adw.ToolbarView(content=col.widget)
+        tb.add_top_bar(Adw.HeaderBar())
+        self.push(Adw.NavigationPage(child=tb, title=place["title"]))
 
     def erase(self, name):
         if name.strip():
@@ -4055,9 +4067,7 @@ class AccountsDialog(OffboardPages, Area):
                 name = (p_.get("name") or [""])[0]
                 row = Adw.ActionRow(title=name, subtitle=(p_.get("displayname") or [""])[0])
                 link = Gtk.Button(label="Reset link", valign=Gtk.Align.CENTER)
-                link.connect("clicked", lambda _b, n=name: self.act(["link", n], "A reset link for %s" % n,
-                                                                    ("Reset link for %s" % n, "link",
-                                                                     "Hand it to its person. It works for a day, once.")))
+                link.connect("clicked", lambda _b, n=name: self.reset_link(n))
                 gone = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Delete the account", valign=Gtk.Align.CENTER,
                                   css_classes=["flat"])
                 gone.connect("clicked", lambda _b, n=name: self.confirm_delete(n))
@@ -4142,7 +4152,9 @@ class AccountsDialog(OffboardPages, Area):
         head.pack_end(again)
         tb = Adw.ToolbarView(content=page)
         tb.add_top_bar(head)
-        self.set_child(tb)
+        self.nav = Adw.NavigationView()
+        self.nav.add(Adw.NavigationPage(child=tb, title="Accounts"))
+        self.set_child(self.nav)
 
     def invite(self, extra, label):
         d = Adw.AlertDialog(heading="An invite code for %s" % label, body="It is shown once. Give it to the person; they enter it at /join.")
@@ -4921,7 +4933,7 @@ for _d in (os.path.join(_HERE, "..", "lib", "kiwi-server"), os.path.join(_HERE, 
         break
 # the network's areas (the sidebar) and the Machines table: the same list and the same table as the
 # control page's, from kiwiserver's plain modules
-from kiwiserver import access as accessmod, addflow, addone, applyask, areas as areasmod, clientagent, firmware as firmwaremod, install as installmod, jobsummary, machtable, partstandby, providers as providersmod, targets as systems, wgconf  # noqa: E402
+from kiwiserver import access as accessmod, addflow, addone, applyask, areas as areasmod, clientagent, firmware as firmwaremod, install as installmod, jobsummary, machtable, mediaexpiry, partstandby, providers as providersmod, targets as systems, wgconf  # noqa: E402
 # each shared place said once (kiwiserver.ui): drawn here with libadwaita's widgets, by the page as HTML in its measures
 from kiwiserver import bootrelay as relaymod, datadisk as datadiskmod, fleetstate, machtable, offboard as offboardmod, people as peoplemod, rotate as rotatemod, selfunlock as selfunlockmod, ui as uimod, unlockset as unlocksetmod  # noqa: E402
 # the base fields of a machine's settings: the page's (form.py), one copy of their words
@@ -8770,6 +8782,8 @@ class NodeView:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=12, margin_bottom=18, margin_start=18, margin_end=18)
         for c in codes:
             box.append(Gtk.Label(label=c.get("text") or "", wrap=True, xalign=0))
+            if c.get("warning"):
+                box.append(Gtk.Label(label=c["warning"], wrap=True, xalign=0, css_classes=["warning"]))
             pic = svg_picture(c.get("qr") or "", 260)
             if pic:
                 box.append(pic)
@@ -9807,6 +9821,7 @@ class Window(Adw.ApplicationWindow):
             return
         path = os.path.abspath(path)
         network_zone(path)              # every time shown (util.at)
+        mediaexpiry.local(path, os.environ.get("KIWI_MEDIA_DIR") or os.path.join(self.doc.dir, "output"))
         self.generation += 1
         self.job_queue.set_visible(False)
         self.job_queue.set_child(None)
@@ -10670,6 +10685,8 @@ class Window(Adw.ApplicationWindow):
         card.connect("clicked", lambda *_: self.write_card(h))
         top.add_suffix(card)
         g.add(top)
+        if self.status[h].get("media_deletion"):
+            g.set_description(self.status[h]["media_deletion"])
         sums = self.__dict__.setdefault("_image_sums", {})
         st = os.stat(im["path"])
         key = (im["path"], st.st_size, st.st_mtime_ns)     # (taken once per image: it is made anew, never changed)
@@ -10802,7 +10819,9 @@ class Window(Adw.ApplicationWindow):
 
             def copy():
                 try:
-                    shutil.copyfile(im["path"], dest)
+                    from kiwiserver import thin
+                    with thin.shared_file(im["path"]):
+                        shutil.copyfile(im["path"], dest)
                     os.chmod(dest, 0o600)
                     said = "Saved %s" % os.path.basename(dest)
                 except OSError as e:
@@ -10879,7 +10898,7 @@ class Window(Adw.ApplicationWindow):
         """Its install media on this computer (output/NAME/NAME.iso, .img of a board: its target's, never the file a
         target before left), or None."""
         target = self.doc.get(h, ("target",)) or self.doc.get("defaults", ("target",)) or systems.LOCAL_MEDIA_DEFAULT
-        f = os.path.join(self.doc.dir, "output", h, h + systems.get(target).media.LOCAL_SUFFIX)
+        f = os.path.join(os.environ.get("KIWI_MEDIA_DIR") or os.path.join(self.doc.dir, "output"), h, h + systems.get(target).media.LOCAL_SUFFIX)
         return f if os.path.isfile(f) else None
 
     def add_stick(self, row, h):
@@ -11832,7 +11851,8 @@ class Window(Adw.ApplicationWindow):
         v["luks_kept"] = not self.locked() and clientagent.disk_by_network(block)
         media = self.desk_media_file(name)
         if media:
-            v.update(media_here=os.path.getsize(media), media_here_old=self.desk_media_old(name, media))
+            v.update(media_here=os.path.getsize(media), media_here_old=self.desk_media_old(name, media),
+                     media_here_deletion=mediaexpiry.line(mediaexpiry.created(media, os.path.dirname(media)), mediaexpiry.setting(self.doc.path)))
         if v["on_vpn"] and not self.locked():       # its VPN groups, and the ones there are (vpn_group_form)
             v.update(vpn=self.vpn_row(name),
                      groups=self.vpn_choices(), exits=(self.fleet_info or {}).get("group_exits"))
@@ -12013,7 +12033,8 @@ class Window(Adw.ApplicationWindow):
         """The newest install media this controller made for a desktop (desk_media), or None; none while a job runs, which may be
         writing them."""
         from kiwiserver import clientiso
-        made = [os.path.join(self.doc.dir, "output", "%s-%s.iso" % (name, k)) for k, _label in clientiso.LABELS]
+        folder = os.environ.get("KIWI_MEDIA_DIR") or os.path.join(self.doc.dir, "output")
+        made = [os.path.join(folder, "%s-%s.iso" % (name, k)) for k, _label in clientiso.LABELS]
         made = [f for f in made if os.path.isfile(f)]
         return max(made, key=os.path.getmtime) if made and not self.busy else None
 
@@ -12071,7 +12092,8 @@ class Window(Adw.ApplicationWindow):
         def resp(_d, r):
             if r != "make":
                 return
-            out = os.path.join(self.doc.dir, "output", "%s-%s.iso" % (name, inst["system"]))
+            folder = os.environ.get("KIWI_MEDIA_DIR") or os.path.join(self.doc.dir, "output")
+            out = os.path.join(folder, "%s-%s.iso" % (name, inst["system"]))
             self._after_spawn = self.render_current         # (its page has them then: Write stick…)
             self.spawn(["client", "iso", self.doc.path, name, "--output", out],
                        "Making the install media of %s (%s)…" % (name, inst["system"]))
@@ -14700,6 +14722,8 @@ class Window(Adw.ApplicationWindow):
             g = Adw.PreferencesGroup(title=p["title"])
             b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
             b.connect("clicked", lambda _b, a=action: a())
+            if (self.status.get(name) or {}).get("media_deletion"):
+                g.set_description(self.status[name]["media_deletion"])
             g.add(said_row(text if isinstance(text, list) else [text], self.follow, *[w for w in (b, self.stick_button(name), self.beside_button(name)) if w]))
             return g
 
@@ -14732,7 +14756,7 @@ class Window(Adw.ApplicationWindow):
 
     def render_fleet_classic(self):
         n = self.numbers()
-        parts = []
+        parts = self.ui_draw(uimod.link_notices(self.joining)) if self.doc.path else []
         if not self.store:
             store = ("–", "secrets", None)
         elif not self.store.get("store"):
@@ -14959,6 +14983,8 @@ class Window(Adw.ApplicationWindow):
             g = Adw.PreferencesGroup(title="Next step")
             b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
             b.connect("clicked", lambda _b, a=action: a())
+            if (self.status.get(name) or {}).get("media_deletion"):
+                g.set_description(self.status[name]["media_deletion"])
             g.add(said_row(text if isinstance(text, list) else [text], self.follow, *[w for w in (b, self.stick_button(name), self.beside_button(name)) if w]))
             parts.append(g)
         if problems:
@@ -15427,9 +15453,10 @@ class Window(Adw.ApplicationWindow):
         g = Adw.PreferencesGroup(title="Deployment")
         if f:
             g.add(info_row("Role applied", when(f.get("applied"))))
+        built = st.get("status") or {}
+        media = (st.get("media_deletion") or "made") if built.get("iso") else "scripts rendered" if built.get("script") else "nothing built yet"
         if shared:
-            built = st.get("status") or {}
-            g.add(info_row("Install media", "made" if built.get("iso") else "scripts rendered" if built.get("script") else "nothing built yet"))
+            g.add(info_row("Install media", media))
             return g
         g.add(info_row("Operating system and role", "%s, %s" % (self.value_of(name, "target", systems.DEFAULT), self.value_of(name, "role", "bare"))))
         if st.get("modules"):           # a chip each with the module's name, as in the Machines table
@@ -15442,8 +15469,7 @@ class Window(Adw.ApplicationWindow):
             g.add(row)
         if st.get("disk"):
             g.add(info_row("Install disk", str(st["disk"])))
-        built = st.get("status") or {}
-        g.add(info_row("Install media", "made" if built.get("iso") else "scripts rendered" if built.get("script") else "nothing built yet"))
+        g.add(info_row("Install media", media))
         up = st.get("updates") or {}
         if up:          # (its window as it keeps it: after its Tang servers' machines', windows.py, with why)
             row = info_row("Automatic OS updates", "off" if not up.get("enabled", True) else

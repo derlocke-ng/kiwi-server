@@ -83,7 +83,8 @@ LIMIT = 64 * 1024
 # 76: says which Clevis policies its disk is bound to, so that the network takes an old Tang key out only once a new one opens the disk;
 # its boot system brings the network for its Tang servers; a slot of its own for away from home
 # 77: asks the required Tang servers before writing a replacement binding to the disk
-VERSION = 77        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
+# 78: a Fedora PC has its own network again after its boot system brought it up
+VERSION = 78        # a desktop fetches a changed agent by this number only (tests/test_client_agent_version.py)
 ORDERS = ("update", "profile", "restart", "enforce")     # what a client's agent takes (restart, enforce: a managed desktop's); nothing else, never a command
 RESTARTS = 23                       # the first agent that takes a restart
 ENFORCES = 47                       # and the first that starts a stopped kill switch and ends its set-aside (`kiwi-killswitch panic`)

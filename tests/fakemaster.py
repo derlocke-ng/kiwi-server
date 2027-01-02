@@ -16,7 +16,12 @@ load() { sed -n 's/^# PublicKey = //p' "$T/km-vpn-server/wg0.conf" > "$T/key"; s
          sed -n 's/^PublicKey = //p' "$T/km-vpn-server/wg0.conf" > "$T/peers"; }
 case $1 in
   ps) [ -e "$T/off" ] || echo km-vpn-server ;;
-  kill) [ -e "$T/stuck" ] || load ;;
+  load) [ -e "$T/stuck" ] || load ;;
+  inspect) [ ! -e "$T/off" ] || { echo 0; exit 0; }      # the process of run.sh, which loads at USR1: here one for this question alone
+    rm -f "$T/pid"
+    sh -c 'trap "$0 load; exit 0" USR1; echo $$ > "$1/pid.new"; mv "$1/pid.new" "$1/pid"; n=0; while [ $n -lt 50 ]; do sleep 0.1; n=$((n + 1)); done' \
+        "$0" "$T" > /dev/null 2>&1 &
+    while [ ! -e "$T/pid" ]; do sleep 0.02; done; cat "$T/pid" ;;
   exec) [ ! -e "$T/off" ] || exit 1
     case "$*" in *public-key) cat "$T/key" ;; *peers) cat "$T/peers" ;; *kiwi-wg0.loaded) cat "$T/loaded" ;; esac ;;
 esac
@@ -38,7 +43,7 @@ class FakeMaster:
         if conf:
             with open(self.conf, "wb") as fh:
                 fh.write(conf)
-            subprocess.run([self.runtime, "kill"], check=True)
+            subprocess.run([self.runtime, "load"], check=True)
 
     @property
     def conf(self):

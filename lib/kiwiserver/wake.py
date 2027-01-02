@@ -347,9 +347,10 @@ def power_on(fleet, host, mac=None, address=None, via=None, before=None, look=st
         return "already" if was == "on" else "already-waits"
     if seen.get("instead") and not mac and can["cli"]:
         util.say("%s: %s" % (host.name, can["cli"]))
-    unlocked = before() if before else []
     post = Post(fleet, host, mac=mac, address=address, via=via, reach=reach, runner=runner)
     post.first()
+    # Open the window only once a packet went out. It can outlast the wait below.
+    unlocked = before() if before else []
     util.say("%s: waiting for it to answer (up to %d minutes)" % (host.name, limit // 60))
     got = came_up(host, look, GRACE if host.name in (unlocked or []) else 0, limit, clock=clock, sleep=sleep, again=post.again)
     tried(fleet, host.name, post.mac, post.sent, got is not None, clock=now)

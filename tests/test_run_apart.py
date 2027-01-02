@@ -4,6 +4,7 @@ import contextlib
 import io
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -32,6 +33,7 @@ for a in sys.argv[1:]:
 # systemd-run: the unit in the background, its pid in a file; systemctl answers from there
 SYSTEMD_RUN = r'''#!/bin/bash
 mapfile -d "" -t cmd < <(''' + AS_SYSTEMD + r'''"${@: -3}")
+[ ! -e "$NET/read-again" ] || cmd=("${@: -3}")
 for a in "$@"; do case $a in --unit=*) u=${a#--unit=} ;; esac; done
 # (a parent of its own that waits for it, as systemd does: in a container nobody else takes a finished process away, and
 # `tail --pid` would go on waiting for it)
@@ -89,6 +91,37 @@ class TestRunApart(unittest.TestCase):
         for unit in (None, "kiwi-self-apply"):
             got, lines = self.go('x=one; (exit 9) | cat; echo "a${x}b $x ${x:-none} ${PIPESTATUS[0]} $$" | sed "s/ [0-9]*$/ pid/"; exit 7', unit=unit)
             self.assertEqual((got, lines), ((7, "core@m"), ["aoneb one one 9 pid"]))
+
+    def test_systemd_reads_its_units_again_before_it_starts(self):
+        """A daemon-reload in that moment: the unit ran with its command as it was handed over, nothing in it filled in (the lab, 1 Jan 2027)."""
+        self.put("read-again")
+        for unit in (None, "kiwi-self-apply"):
+            got, lines = self.go('x=$(echo one; exit 9); echo "$? ${x}b 50% ${PIPESTATUS[0]}"; exit 7', unit=unit)
+            self.assertEqual((got, lines), ((7, "core@m"), ["9 oneb 50% 9"]))
+
+    def test_a_unit_whose_script_does_not_unpack_fails(self):
+        """Nothing of it runs, and it is no apply that went well."""
+        script = "echo ran\ncat <<'EOF'\n$HOME 100%\nEOF\nexit 7"
+        whole = remote.unit_text(script)
+        p = subprocess.run(["bash", "-c", whole], capture_output=True, text=True)
+        self.assertEqual((p.returncode, p.stdout), (7, "ran\n$HOME 100%\n"))
+        self.assertFalse(set("$%") & set(whole))
+        with tempfile.TemporaryDirectory() as d:
+            for tool in ("base64", "gzip"):
+                with open(os.path.join(d, tool), "w") as f:
+                    f.write("#!/bin/sh\nexit 1\n")
+                os.chmod(f.name, 0o755)
+                p = subprocess.run(["bash", "-c", whole], capture_output=True, text=True, env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]))
+                self.assertEqual((p.returncode, p.stdout), (1, ""), tool)
+                os.remove(f.name)
+            with open(os.path.join(d, "gzip"), "w") as f:       # the first half of it, and a failure
+                f.write("#!/bin/sh\necho '{ echo ran'\nexit 1\n")
+            os.chmod(f.name, 0o755)
+            p = subprocess.run(["bash", "-c", whole], capture_output=True, text=True, env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]))
+            self.assertEqual(p.stdout, "")
+            self.assertNotEqual(p.returncode, 0)
+        with self.assertRaisesRegex(KiwiError, "too long for one command"):
+            remote.unit_text("# " + os.urandom(150000).hex())
 
     def test_an_end_without_a_status_is_said(self):
         """Never a crash of the whole update for a machine that is through (damson, 29 December 2026)."""

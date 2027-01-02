@@ -685,6 +685,14 @@ class OffboardTest(WebBase):
         self.assertEqual((account["state"], account["pid"]), ("waiting", pid))
         self.assertIn("carla", self.c.barred()[1])
 
+    def test_the_person_of_the_preview_is_the_one_who_leaves(self):
+        """Renamed between the preview and the click, and somebody else has the name now: the account of the preview counts."""
+        o = self.c.offboarding()
+        pid = o._entry("carla")["uuid"][0]
+        with mock.patch.object(o, "_entry", return_value={"name": ["carla"], "uuid": ["another-person"]}):
+            rec = o.begin("carla", [], "annas-pixel")
+        self.assertEqual(next(s for s in rec["steps"] if s["key"] == "account")["pid"], pid)
+
     def test_a_second_begin_after_the_same_preview_cannot_replace_the_first(self):
         o = offboard.Offboarding(self.c)
         preview = o.view("carla")

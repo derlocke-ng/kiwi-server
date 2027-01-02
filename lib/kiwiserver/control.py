@@ -38,7 +38,7 @@ import urllib.parse
 import yaml
 
 from . import targets as systems
-from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, joinlogin, leaving, oauth, pagelock, partmove, persons as personsmod, selfupdate, spare, store as storemod, storeopen, thin, util
+from . import VERSION, charge as chargemod, credreset, emergencylogin, iso as isomod, joinlogin, leaving, mediaexpiry, oauth, pagelock, partmove, persons as personsmod, selfupdate, spare, store as storemod, storeopen, thin, util
 from . import applyask, config, fleetstate, handover, ownapply, shape as shapemod, updateskip
 from .util import KiwiError
 
@@ -136,7 +136,7 @@ WHOLE = {"backup", "check", "nbde-tang", "doctor", "tell-test", "rotate-ca", "ro
          "erase", "export"}     # (at-boot: the network's without a machine, a machine's own with one, as /unlock/at-boot sets it)
 # Unlock disk's ways that only the control node takes, around a planned restart (_tang_ask_seen, _tang_planned_over, recover):
 # never a person's job through /run or /api/jobs, where "over" ended an Unlock disk somebody had pressed
-INTERNAL_UNLOCK = ("planned", "over", "no-emergency")
+INTERNAL_UNLOCK = ("planned", "over", "no-emergency", "restart-window")
 # What a job's Retry may run again, as it was asked (Control.retry). Not: what needs a password once more (adopt-debian, router,
 # export), a step of something longer (a move, a switchover, a rotation), and what is gone after it ran once
 AGAIN = {"apply", "update", "self-update", "setup", "remove", "status", "plan", "check", "backup", "save", "restore", "unlock", "wake", "reboot",
@@ -709,6 +709,7 @@ class Control:
         self._held_before()
         self._noted = {}                      # machine -> the pieces it runs that the fleet's memory knows of (_note_runs)
         self._role_failed = {}                # machine -> whether its last report said its role failed (_note_role_failed)
+        self._restart_jobs = {}               # machine -> (the end of a person's minutes, the job that waits for its boot system, which try)
         self._opened_beside = {}              # machine -> the restart (its last report's time) Unlock disk was started for
         self._pieces_making = threading.Lock()    # the machines' pieces: one making at a time (publish)
         self._pieces_stamp = None             # the network as it was when they were made last
@@ -749,6 +750,8 @@ class Control:
         self._arming = threading.Lock()       # see arm_auto
         self._arm_due = self._renew_due = self._rotate_due = False     # keys_follow retries while the store stays open
         self._arm_again, self._arm_said = 0, ""       # when it tries the next time, and what was said about it last
+        self._link_path = os.path.join(self.dir, "reset-links.json")
+        self._link_notices = self._read_link_notices()
         self._owed = []             # lines of the audit log that a full disk did not take (audit_later)
         self._half = None           # a change of the keys that the disk stopped in its last step: (its key, do the admin logins end?)
         self._joins = {}                      # the invites that are out: sha256 of the code -> {id, expires, made, by, meta}
@@ -6383,7 +6386,7 @@ class Control:
         """audit for a line that others hear of (odd): when the disk takes none now, the loop writes it as soon as it does (_say_owed)."""
         try:
             self.audit(user, what, **more)
-        except OSError as e:
+        except (OSError, util.LockBusy) as e:
             util.warn("control: Activity takes the line later (%s): %s" % (e, what))
             self._owed.append((user, what, more))
 
@@ -6936,7 +6939,9 @@ class Control:
         with self._audit_lock:
             auditchain.append(path, line, None if self.locked() else auditchain.key_from_seed(self.fleet_dir))
             try:
-                self._audit_drop_old(path)
+                with auditchain.alone(path) as mine:    # (a command may write a line this moment: it is not lost with the old ones)
+                    if mine:
+                        self._audit_drop_old(path)
             except (OSError, UnicodeDecodeError):
                 # a full disk, say: the line is written and what was done stands; the old lines
                 # go at the next look, and no half-written copy is left beside the log
@@ -7497,10 +7502,9 @@ class Control:
                 if len(hosts) != 1:
                     raise KiwiError("Choose one machine to unlock its data disks.")
                 return list(self.kiwi) + ["unlock", self.fleet_path, hosts[0], "--data"]
-            if at not in (None, "", "planned", "over", "no-emergency"):
+            if at and at not in INTERNAL_UNLOCK:
                 raise KiwiError("unlock: at is planned (this node's own, before a planned restart), over (after it) or nothing")
-            return list(self.kiwi) + ["unlock", self.fleet_path] + list(hosts) + (
-                ["--planned"] if at == "planned" else ["--over"] if at == "over" else ["--no-emergency"] if at == "no-emergency" else [])
+            return list(self.kiwi) + ["unlock", self.fleet_path] + list(hosts) + (["--" + at] if at else [])
         if action == "nbde-bind":
             if len(hosts) != 1:
                 raise KiwiError("which machine?")
@@ -9635,6 +9639,7 @@ class Control:
             yield
 
     def _accounts(self, argv, words, told, user):
+        before = self._ids.get(words[1]) if words[:1] == ["link"] and len(words) > 1 else None
         try:        # where a person has data: every part on every machine is asked
             r = subprocess.run(list(self.kiwi) + ["accounts", self.fleet_path] + [str(a) for a in argv], capture_output=True,
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env(),
@@ -9701,10 +9706,28 @@ class Control:
                 note(name, words[1], words[2] == "add" if "members" not in said else name in said["members"])
         if "--public" not in argv and words[:1] in (["group"], ["update"], ["enable"], ["import"], ["member"], ["role"], ["delete"], ["disable"]):
             self._roles_looked = 0      # (the next tick looks: what a read under way just then kept is set right)
-        if words and words[0] in ("invite", "revoke", "accept", "deny", "create", "link", "delete", "jabber", "desktop", "connect", "member", "role",
+        if words[:1] == ["link"] and said.get("link"):
+            name, public, person = words[1], "--public" in argv, self.person_of(user)
+            # Keep a shared computer's claim for the audit log only.
+            personal = person if person and self.controller_persons().get(user) == person else ""
+            own = not public and (user == "account:" + name or personal == name)
+            sent = False
+            if not (own or user == "control" or "--no-tell" in argv):
+                from . import ui
+                try:
+                    sent = not public and self._tell_link(name, user, personal, said, before)
+                except (OSError, KiwiError, ValueError, TypeError, KeyError, AttributeError):
+                    # The link is already valid. Keep its one copy even when the notice could not be saved.
+                    pass
+                if not sent:
+                    said["warning"] = ui.LINK_UNSENT
+            self.audit_later(user, "accounts: public link" if public else "accounts: link", name=name, person=person, told=sent)
+            return said
+        if words and words[0] in ("invite", "revoke", "accept", "deny", "create", "delete", "jabber", "desktop", "connect", "member", "role",
                                   "update", "disable", "enable", "group", "join"):
             self.audit(user, "accounts: %s%s" % ("XMPP " if "--jabber" in argv else "public " if "--public" in argv else "", words[0]),
-                       name=" ".join(words[1:4] if words[0] in ("member", "role") else words[1:][:102] if words[0] == "group" else words[1:2]))
+                       name=" ".join(words[1:4] if words[0] in ("member", "role") else words[1:][:102] if words[0] == "group" else words[1:2]),
+                       **({"told": False} if words[0] == "create" and said.get("link") else {}))
         try:
             got = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else None
         except (ValueError, IndexError):
@@ -9727,6 +9750,9 @@ class Control:
         self.persons_over([p["name"] for p in people if not p.get("exists") and p.get("error") != "not made"])      # (as after `create`)
         self.people_soon()
         made = [p["name"] for p in people if p.get("link") or str(p.get("error") or "").startswith("made ")]     # (also one without a link)
+        for p in people:
+            if p.get("link"):
+                self.audit_later(user, "accounts: create", name=p["name"], told=False)
         self.audit(user, "accounts: import", name="%d made, %d there already" % (len(made), sum(1 for p in people if p.get("exists"))))
         return people
 
@@ -10522,7 +10548,7 @@ class Control:
         for p in admins:            # (first-run's admin: its password link until its first login)
             if first and p["name"] == first["name"]:
                 p["link"] = first["link"]
-        more.update(self.recovery_warnings(people))
+        more.update(self.recovery_warnings(people), unreachable=self.unreachable(people))
         return {"state": "on" if self.admin_client() and self.admin_back() else "off", "people": admins,
                 "all": people if listed is not None else self._known_people(), "control_host": os.environ.get("KIWI_CONTROL_HOST") or "", **more}
 
@@ -10706,6 +10732,20 @@ class Control:
             self._play_last[(machine, container)] = now
         return self.start("service", [machine], user="play:" + person, at=action, module=container)
 
+    def media_tick(self, now):
+        last = getattr(self, "_media_checked", None)
+        if last is not None and 0 <= now - last < 3600:
+            return
+        self._media_checked = now
+        busy = {name for j in self.jobs(40) if j.get("state") in ("running", "waiting") for name in j.get("hosts") or []}
+
+        def removed(name):
+            # Recalculate the setup step on the next unlocked look.
+            self._media_changed = True
+            self.audit_later("control", "install media removed", hosts=[name])
+
+        mediaexpiry.sweep(self.media_dir(), mediaexpiry.setting(self.fleet_path), now, removed, busy)
+
     def media(self, name):
         """The install media of a machine, when they are made: (path, size); an ISO, or a board's image. The path may be
         a thin one (thin.py): read it through thin.open_media, name it thin.name_of."""
@@ -10752,7 +10792,7 @@ class Control:
         if have and have[:2] == (st.st_size, st.st_mtime_ns):
             return have[2]
         h = hashlib.sha256()
-        with open(path, "rb") as fh:
+        with thin.open_media(path) as fh:
             for chunk in iter(lambda: fh.read(1 << 20), b""):
                 h.update(chunk)
         self._sums = {k: v for k, v in self._sums.items() if os.path.exists(k)}     # media dropped meanwhile: forgotten
@@ -10773,13 +10813,15 @@ class Control:
         if m is None or busy:
             return {"state": "building" if busy else "none", "size": 0, "kind": None, "file": None, "sha256": None, "outdated": False}
         path, size = m
+        made = mediaexpiry.created(path)
+        dates = {"made": made, "deletion": mediaexpiry.line(made, mediaexpiry.setting(self.fleet_path))} if made else {}
         file = thin.name_of(path)
         kind = next(k for end, k in self.MEDIA_KINDS if file.endswith(end))
         if kind == "iso" and not desktop:
             rec = self.media_record(name, sha)
             if not rec:
                 return {"state": "none", "size": 0, "kind": None, "file": None, "sha256": None, "outdated": True}
-            state = {"state": "ready", "size": size, "kind": kind, "file": file, "sha256": rec["sha256"], "install": rec,
+            state = {**dates, "state": "ready", "size": size, "kind": kind, "file": file, "sha256": rec["sha256"], "install": rec,
                      "outdated": self.media_outdated(name)}
             if sha:
                 state["media_id"] = rec["id"]
@@ -10795,7 +10837,7 @@ class Control:
                 digest = None
         except OSError:                 # dropped this moment
             return {"state": "none", "size": 0, "kind": None, "file": None, "sha256": None, "outdated": False}
-        state = {"state": "ready", "size": size, "kind": kind, "file": file, "sha256": digest,
+        state = {**dates, "state": "ready", "size": size, "kind": kind, "file": file, "sha256": digest,
                  "outdated": self.media_outdated(name)}
         if sha and file.endswith((".img", ".img.xz")):
             from . import card
@@ -12478,7 +12520,7 @@ class Control:
         File times only, so it is cheap: the pages' event stream asks for it every second."""
         mark = []
         for path in (os.path.join(self.run, "status.json"), os.path.join(self.run, "fleet.json"),
-                     os.path.join(self.dir, "audit.jsonl"), self._waiting_path(), os.path.join(self.dir, "queue.json"),
+                     os.path.join(self.dir, "audit.jsonl"), self._link_path, self._waiting_path(), os.path.join(self.dir, "queue.json"),
                      os.path.join(self.dir, "offboard.json"), os.path.join(self.fleet_dir, ".kiwi-state.json")):
             try:
                 st = os.stat(path)
@@ -12781,10 +12823,10 @@ class Control:
                     noted = self._rev() != stamp[1]
                 # each machine whose pieces this run made (`NAME PLAIN SECRET`), also when another one's failed: what changed before
                 # the run began is in them (_join_rules)
-                made = self.__dict__.setdefault("_made_at", {})
+                made, made_of = self.__dict__.setdefault("_made_at", {}), self.__dict__.setdefault("_made_of", {})
                 for line in r.stdout.splitlines():
                     if len(line.split()) == 3 and HOST.match(line.split()[0]):
-                        made[line.split()[0]] = began
+                        made[line.split()[0]], made_of[line.split()[0]] = began, stamp
                         self._pieces_missing.discard(line.split()[0])      # (made now: no longer failed)
                 self._know_names()
             finally:
@@ -12934,15 +12976,18 @@ class Control:
         return False
 
     def _older_than_its_task(self, name):
-        """Has the network changed since this machine's pieces were made, and a task of it begun since? An apply gives it the network
+        """Has the network changed since this machine's pieces were made, and does a task of it run, or did one end since? An apply gives it the network
         as it is now over SSH, and its agent runs whatever is named to it right after: pieces from before would take that back. (Apply
         all a few seconds after a Tang server had moved: the machine that got it had it, and a moment later not; the disk that was to
-        be bound to it there kept its old binding, and the task failed. The lab, 31 Dec 2026.) New ones are being made (publish), and the
-        next report hears of them."""
-        if self._pieces_stamp == (self._gen, self._rev(), tuple(self.kiwi)):
+        be bound to it there kept its old binding, and the task failed. The lab, 31 Dec 2026.) Made while the task ran is before too: it can
+        have changed the network after that (a new VPN key, and the agent put the old one back. The lab, 1 Jan 2027). New ones are being
+        made (publish), and the next report hears of them."""
+        # (its own pieces can be of the network as it is now while another machine's fail: that one holds nobody else back)
+        if (self._gen, self._rev(), tuple(self.kiwi)) in (self._pieces_stamp, (self.__dict__.get("_made_of") or {}).get(name)):
             return False
         made = (self.__dict__.get("_made_at") or {}).get(name, 0)
-        return any(j.get("action") in CHANGES and j.get("started") and j["started"] >= made and name in (j.get("hosts") or [name]) for j in self.jobs())
+        return any(j.get("action") in CHANGES and j.get("started") and name in (j.get("hosts") or [name])
+                   and (j.get("state") == "running" or max(j["started"], j.get("ended") or 0) >= made) for j in self.jobs())
 
     def names_line(self, name):
         """The line that tells a machine with a stack which zone to take (zone.fetches), `names SUM AT SIGNATURE`,
@@ -15307,7 +15352,16 @@ class Control:
 
     def _reported_boot(self, name, sent, now, boot, body, reason=""):
         """A goodbye belongs to the current boot. A job covers only starts inside its interval."""
-        from . import facts
+        from . import facts, unlock
+        up = re.search(rb"^uptime=([0-9]{1,12})$", body, re.M)
+        at = now - (int(up[1]) if up else 0)
+        if reason in ("poweroff", "halt") or not reason and (boot or up):
+            try:
+                request = (fleetstate.read(self.fleet_dir).get("unlock_restarts") or {}).get(name)
+                if request and (reason or not up or at >= request.get("since", 0)):
+                    fleetstate.change(self.fleet_dir, lambda st: unlock.end_restart(st, name, request["until"]))
+            except (KiwiError, OSError):
+                util.warn("Kiwi could not save the end of the unlock request for %s." % name)
         disks = re.search(rb"^datadisks=(.*)$", facts.directives(body), re.M) if boot and not reason and b"datadisks=" in body else None
         locked = disks and any(d["state"] == "locked" and d["way"] != "plain" for d in facts.data_disks_of(disks[1].decode(errors="replace")))
         with self._down_lock:
@@ -15337,8 +15391,6 @@ class Control:
             echo = re.search(rb"^kiwi-goodbye (\S+) \S+(?: (.*))?$", body, re.M)
             if echo and echo[1] == before.encode():
                 goodbye = "leash" if (echo[2] or b"").startswith(b"the leash") else "reboot"
-            up = re.search(rb"^uptime=([0-9]{1,12})$", body, re.M)
-            at = now - (int(up[1]) if up else 0)
             if goodbye != "leash" and (goodbye or plan and plan["start"] <= at <= plan["until"]):
                 return before
             restart = {"boot": boot, "since": now, "at": at}
@@ -16052,12 +16104,10 @@ class Control:
         return self._down_person[(name, at)]
 
     def coming_back(self):
-        """Machines that said they restart (their agent's last report) and have not reported since, for as long as a
-        planned restart may take. Asked every tick: one whose disk waits for its key is opened within the minute. It
-        waited until it counted as silent (3 minutes), or for the next look (10) when no report of it was there yet:
-        the VPN was away that long after every restart of a master (the first-use walk, 15 Dec 2026)."""
+        """Look again after a reboot report until the machine reports back."""
         from . import watchdog
-        out, now = [], time.time()
+        out = set()
+        now = time.time()
         try:
             for f in sorted(os.listdir(self.reports_dir)):
                 if not f.endswith(".last") or not HOST.match(f[:-5]):
@@ -16067,10 +16117,13 @@ class Control:
                 since = path[:-5] + ".txt"
                 if now - said < watchdog.PLANNED_WAIT and json.loads(util.read_text(path)).get("reason") == "reboot" \
                         and not (os.path.exists(since) and os.path.getmtime(since) > said):
-                    out.append(f[:-5])
+                    out.add(f[:-5])
         except (OSError, ValueError):
             pass
-        return out
+        if out:
+            # The unlock job already looks for these machines.
+            out.difference_update(fleetstate.read(self.fleet_dir).get("unlock_restarts") or {})
+        return sorted(out)
 
     def reported(self):
         """{machine: seconds since its last report} for the machines that have one."""
@@ -16251,7 +16304,10 @@ class Control:
         """After a look: what the fleet's `recovery:` allows done about a machine that is gone
         (`kiwi-server gone`): told on the page, or restarted at its provider."""
         seen = os.path.join(self.run, "status.json")
-        if self.locked() or not os.path.isfile(seen):
+        if self.locked():
+            return self.gone()
+        if not os.path.isfile(seen):
+            self._open_beside_jobs(asked_only=True)
             return self.gone()
         if not self.lock.acquire(blocking=False):
             # a job holds machines: this waited for it, and kept the watch waiting with it. An update that restarted a
@@ -16260,9 +16316,12 @@ class Control:
             self._open_beside_jobs()
             return self.gone()
         try:
+            self._open_beside_jobs(asked_only=True)
+            # Even a job that finishes before gone reads the state owns this look.
+            env = dict(self._env(), KIWI_UNLOCKING=" ".join(self._restart_jobs))
             r = subprocess.run(list(self.kiwi) + ["gone", self.fleet_path, "--porcelain", "--status", seen,
                                                    "--reports", self.reports_dir],
-                               capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=env)
         finally:
             self.lock.release()
         try:
@@ -16280,12 +16339,17 @@ class Control:
                 self._unlock_told[e["host"]] = (self.clock(), "control")
         return events
 
-    def _open_beside_jobs(self):
-        """Unlock disk for each machine that said it restarts (coming_back) and whose disk this node opens unasked (its
-        LUKS password over SSH, or the Tang server forwarded to it: unlock.opened_unasked, as careful.kept_from_restart
-        lets an update restart it): once per restart. The job waits up to five minutes for its boot system."""
-        from . import config, unlock
-        coming = self.coming_back()
+    RESTART_TRIES = 3
+
+    def _open_beside_jobs(self, asked_only=False):
+        """The unlock job waits for Boot SSH. Only read local files here."""
+        from . import unlock
+        state = fleetstate.read(self.fleet_dir)
+        requests = state.get("unlock_restarts") or {}
+        self._restart_jobs = {n: job for n, job in self._restart_jobs.items() if n in requests}
+        coming = set(requests)
+        if not asked_only:
+            coming.update(self.coming_back())
         if not coming:
             return []
         try:
@@ -16293,19 +16357,44 @@ class Control:
         except (KiwiError, OSError, ValueError):
             return []
         started = []
-        for name in coming:
+        for name in sorted(coming):
             h = fleet.hosts.get(name)
             try:
-                opens = h is not None and unlock.opened_unasked(h) and (
-                    unlock.ssh_only(h) or (unlock.wanted(h) and bool(unlock.forwarded(h))))
-                said = os.path.getmtime(os.path.join(self.reports_dir, name + ".last"))
+                said = unlock.restart_until(state, name, fleet)
+                if name in requests and not said:
+                    until = requests[name]["until"]
+                    fleetstate.change(self.fleet_dir, lambda st: unlock.end_restart(st, name, until))
+                    continue
+                if said:
+                    if h is None or not unlock.ssh_only(h):
+                        continue
+                    asked, previous, tries = self._restart_jobs.get(name) or (0, "", 0)
+                    if asked != said:
+                        tries = 0
+                    elif tries >= self.RESTART_TRIES or (self.job(previous) or {}).get("state") in ("waiting", "running"):
+                        continue        # (one job waits all the minutes; one that failed three times fails every minute)
+                else:
+                    if asked_only or h is None or not unlock.opened_unasked(h):
+                        continue
+                    if not (unlock.ssh_only(h) or unlock.wanted(h) and unlock.forwarded(h)):
+                        continue
+                    report = os.path.getmtime(os.path.join(self.reports_dir, name + ".last"))
+                    if self._opened_beside.get(name) == report:
+                        continue
             except (KiwiError, OSError, KeyError, TypeError, AttributeError):
                 continue
-            if not opens or self._opened_beside.get(name) == said:
+            try:
+                job = self.start("unlock", [name], user="control", at="restart-window" if said else "no-emergency")
+            except (KiwiError, OSError) as e:       # (the other machines' come all the same, this one's with the next look)
+                util.warn("Kiwi could not start to unlock %s: %s" % (name, str(e).splitlines()[-1][:160] if str(e) else ""))
                 continue
-            self._opened_beside[name] = said
-            # (no person's tap: without the emergency key, and no LUKS password where Tang servers open it)
-            started.append(self.start("unlock", [name], user="control", at="no-emergency"))
+            if said:
+                self._restart_jobs[name] = (said, job, tries + 1)
+                with contextlib.suppress(OSError):
+                    self._opened_beside[name] = os.path.getmtime(os.path.join(self.reports_dir, name + ".last"))
+            else:
+                self._opened_beside[name] = report
+            started.append(job)
         return started
 
     def tell(self):
@@ -16421,9 +16510,96 @@ class Control:
     ODD_HOURS = 24
     WRONG_IN_A_ROW = 5
 
+    def _link_owners(self):
+        """People whose personal controller can read their own list, even without a role."""
+        out, barred = self.barred()
+        return {p for n, (p, entry) in self._persons_kept().items()
+                if n not in out and p not in barred and entry.get("id") and entry["id"] == self._ids.get(p, entry["id"])}
+
+    def _link_logins(self, people=None):
+        """A role only gives access if the account can sign in to this page now."""
+        if not self.account_login():
+            return set()
+        if people is None:
+            people = self.persons().accounts() or []  # May have expired since the last role refresh.
+        barred = self.barred()[1]
+        return {p["name"] for p in people if p.get("role") and not p.get("off") and p["name"] not in barred}
+
+    def unreachable(self, people):
+        readers = self._link_owners() | self._link_logins(people)
+        return [p["name"] for p in people if p["name"] not in readers]
+
+    def _read_link_notices(self):
+        try:
+            rows = json.loads(util.read_text(self._link_path))
+            return [(ident, line) for ident, line in rows if isinstance(ident, str) and ident and isinstance(line, dict)
+                    and type(line.get("at")) is int and isinstance(line.get("key"), str) and isinstance(line.get("text"), str)]
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError, TypeError):
+            util.warn("The reset link notices could not be read.")
+            return []
+
+    def _keep_link_notices(self, new=None):
+        with self._audit_lock:
+            old = self.clock() - self.ODD_HOURS * 3600
+            rows = [r for r in self._link_notices if r[1]["at"] > old]
+            if new:
+                rows.insert(0, new)
+            elif len(rows) == len(self._link_notices):
+                return
+            util.write_text(self._link_path, json.dumps(rows) + "\n", 0o600)
+            self._link_notices = rows
+
+    def link_account_id(self, name, answer, before):
+        """The id at login or link creation. With an older script the id must agree before and after the command."""
+        if "account_id" in answer:
+            ident = answer["account_id"]
+            return ident if isinstance(ident, str) and ident else None
+        if isinstance(before, str) and before:
+            self.accounts_anew("list")
+            if any(p.get("name") == [name] and p.get("uuid") == [before] for p in self.accounts_read("list") or []):
+                return before
+        return None
+
+    def _tell_link(self, name, user, person, answer, before):
+        ident = self.link_account_id(name, answer, before)
+        if ident and name not in self._ids:
+            self.roles_read()           # the first link can precede the first scheduled read
+        if not ident or ident != self._ids.get(name):
+            return False
+        if name not in self._link_owners() and name not in self._link_logins():
+            return False
+        maker = user[8:] if user.startswith("account:") else person or user
+        at = int(self.clock())
+        line = {"key": "reset-link:" + pysecrets.token_hex(12), "at": at,
+                "text": "%s made a reset link for your account, %s." % (maker, util.at(at, "%H:%M, %d %b"))}
+        self._keep_link_notices((ident, line))
+        return True
+
+    def link_notices(self, who, now=None, token=None):
+        """Only a personal controller or an account login. A shared computer's claim is not a login."""
+        if not who or not self._link_notices:
+            return []
+        if who.startswith("account:"):
+            person = who[8:]
+            ident = self._ids.get(person)
+            if token is not None:
+                factor = self._login_factors.get(self.page_login(token)[1])
+                ident = factor.account_id if factor else None
+        else:
+            person, entry = self._persons_kept().get(who, ("", {}))
+            ident = entry.get("id")
+        out, barred = self.barred()
+        if not ident or person in ("", self.SHARED, self.NOBODY) or who in out or person in barred:
+            return []
+        if self._ids and self._ids.get(person) != ident:
+            return []
+        now = self.clock() if now is None else now
+        return [line for owner, line in self._link_notices if owner == ident and now - self.ODD_HOURS * 3600 < line["at"] <= now + 300]
+
     def odd(self, who="", now=None):
-        """[{key, text, at}], newest first: the last day's, 20 at most. Not what `who` did (the phone that asks knows). Before
-        them a credential reset, for as long as it is under way: no line of the log, which others could fill up."""
+        """Private reset notices first, then up to 20 other events from the last day, newest first."""
         from . import timeline
         now = now if now is not None else self.clock()
         # A machine can report a start hours after another that started with it. Sort by start, keeping
@@ -16470,7 +16646,7 @@ class Control:
             if r["after"]:
                 text = text.rstrip(".") + ". It happened some time since %s." % r["after"]
             out.append({"key": "restart:%d" % r["found"], "at": r["at"], "text": text})
-        return self.cred_reset().odd(who) + sorted(out, key=lambda x: -x["at"])[:20]
+        return self.cred_reset().odd(who) + self.link_notices(who, now) + sorted(out, key=lambda x: -x["at"])[:20]
 
     def emergencies(self):
         """The emergencies told and not taken yet (health.update): [{key, text, since, by}]: a machine
@@ -16520,7 +16696,8 @@ class Control:
         path = os.path.join(self.run, "fleet.json")
         if self.locked():
             return None
-        if fresh or not os.path.isfile(path):
+        if fresh or getattr(self, "_media_changed", False) or not os.path.isfile(path):
+            self._media_changed = False
             r = subprocess.run(list(self.kiwi) + ["list", self.fleet_path, "--porcelain"], capture_output=True,
                                text=True, stdin=subprocess.DEVNULL, cwd=self.fleet_dir, env=self._env())
             try:
@@ -17406,6 +17583,11 @@ class Control:
         last_status = 0
         while not stop.is_set():
             now = self.clock()
+            try:                            # (also while the store is closed, and never where another one may be in charge)
+                if not self.charge.holds():
+                    self.media_tick(now)
+            except Exception as e:
+                util.warn("Kiwi could not check the install media (%s)." % e)
             try:
                 self._site_dns()            # status and the masters' watch also run outside jobs
                 self.netboot_sweep()        # an installer past its time goes, also while the store is closed
@@ -17421,6 +17603,10 @@ class Control:
                 self._say_owed()
             except Exception as e:      # noqa: BLE001 -- the next tick tries again
                 util.warn("control: a change of the keys: %s" % e)
+            try:
+                self._keep_link_notices()
+            except OSError:
+                util.warn("The old reset link notices could not be removed.")
             try:
                 self.emergency_logins.retry()      # including unfinished work after a restart
             except Exception as e:      # noqa: BLE001 -- the next tick tries again
@@ -17575,6 +17761,8 @@ class Control:
                     # reported since (read from their report, no login): the page is a minute behind, not ten
                     coming = self.coming_back()
                     some = set(self.waiting()) | {n for n, age in self.reported().items() if age < 90} | set(coming)
+                    if not coming and not self.locked():
+                        self._open_beside_jobs(asked_only=True)
                     if some:
                         self.refresh_status(only=sorted(some))
                     if coming and any(e.get("kind") == "unlocked" for e in self.recover()):     # its disk waited: opened now

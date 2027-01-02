@@ -12,13 +12,14 @@ from .util import KiwiError
 ACTIONS = ("off", "restart")
 
 
-def words(action, master=False, control=False, opens="", ssh=False, wake=None, rented=False, self_unlock=False):
+def words(action, master=False, control=False, opens="", ssh=False, wake=None, rented=False, self_unlock=False, unlocking=False, sends=False):
     """[sentences]: what switching a machine off or restarting it means, for every surface (the terminal, the page,
     Kiwi Server, Kiwi) and without a command. `opens`: unlock._way. The research of 13 Dec 2026: the page said "back
     by itself" for every machine, also one whose disk then waits for its LUKS password, and for the control node's own
     machine, whose page (the only place with Unlock disk) goes with it. `wake`: wake.able's word on Power on, promised only
     where it has worked (27 Dec 2026: "Power on starts it again" stood before the first Power off of a board that no packet
-    woke). `self_unlock`: its TPM unlocks its disk."""
+    woke). `self_unlock`: its TPM unlocks its disk. `sends`: the page's and Kiwi's Reboot, after
+    which the control node sends the LUKS password (a computer's own restart of one machine leaves that to a person)."""
     if action not in ACTIONS:
         raise KiwiError("off or restart")
     if self_unlock:
@@ -30,9 +31,11 @@ def words(action, master=False, control=False, opens="", ssh=False, wake=None, r
         out.append("It is the master: the VPN and everything reached through it stop until it is back.")
     if control:
         out.append("It runs the control page: the page is away until it is back.")
-    if person:
+    if person and not unlocking:
         when = "When it starts again, its" if action == "off" else "Its"
-        if ssh and control:         # its page is the one that is away: the unlock kit sends it, or its screen
+        if sends and action == "restart" and not control:
+            out.append("%s disk waits for its LUKS password: the control node sends it." % when)
+        elif ssh and control:       # its page is the one that is away: the unlock kit sends it, or its screen
             out.append("%s disk waits for its LUKS password: Kiwi or Kiwi Server sends it, or type it at its screen." % when)
         elif ssh:
             out.append("%s disk waits for its LUKS password: Unlock disk on its page sends it." % when)
@@ -71,14 +74,14 @@ def several(names, waits=(), control=False):
                     + ([WAITS % ", ".join(waits)] if waits else []) + ([CONTROL] if control else []))
 
 
-def what(host, roles, action, self_unlock=False):
+def what(host, roles, action, self_unlock=False, unlocking=False):
     """[sentences]: what switching this machine off or restarting it means."""
     if action not in ACTIONS:
         raise KiwiError("off or restart")
     role = roles.get(host.role)
     return words(action, master=role is not None and role.node_type == "master",
                  control="control" in (host.modules or []) or os.environ.get("KIWI_CONTROL_HOST") == host.name,
-                 opens=unlock._way(host), ssh=bool((host.cfg.get("unlock") or {}).get("ssh")) and unlock.takes_password(host),
+                 opens=unlock._way(host), ssh=bool((host.cfg.get("unlock") or {}).get("ssh")) and unlock.takes_password(host), unlocking=unlocking,
                  wake=wakemod.able(host, wakemod.known(host.fleet).get(host.name)), rented=bool(host.provider()), self_unlock=self_unlock)
 
 

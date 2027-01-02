@@ -258,7 +258,7 @@ ROUTES[("POST", "/desktops/{name}/{what}")] = {"update": "updates", "profile": "
 ROUTES.update(_routes(
     "accounts",
     # people's names and addresses, invite codes and password links: the whole area
-    "GET:/accounts GET:/accounts/new GET:/accounts/display/{name} GET:/accounts/invite GET:/accounts/import POST:/accounts/import GET:/accounts/scim",
+    "GET:/accounts GET:/accounts/new GET:/accounts/display/{name} GET:/accounts/link/{name} GET:/accounts/invite GET:/accounts/import POST:/accounts/import GET:/accounts/scim",
     "POST:/accounts/scim POST:/accounts/scim/drop GET:/accounts/erase-deleted POST:/accounts/erase POST:/accounts/erase/list",
     "GET:/accounts/sign-on/{host}/{app} POST:/accounts/sign-on/{host}/{app}",
     "GET:/api/accounts/sign-on/{host}/{app} POST:/api/accounts/sign-on/{host}/{app}",

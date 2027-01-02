@@ -5,7 +5,7 @@ is read there.
 
     takeover-vm.py up                 the network, the control page's VM with a network made on its first run
     takeover-vm.py run [STEP ...]     one PASS or FAIL line per check; each step starts with the server it needs
-    takeover-vm.py down               both VMs, the network and the folder gone
+    takeover-vm.py down               the VMs (leave-logins-vm.py's too), the network and the folder gone
 
   page      the question comes before any login and names the machine's own key; another key between the question and Continue: refused; then
             the takeover to its end, with its first apply

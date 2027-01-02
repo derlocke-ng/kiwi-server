@@ -11,7 +11,7 @@ a real Kanidm: Fedora's cloud image, whose serial console is the login screen he
            nothing of Kiwi's runs; the same after a restart. Then it joins again, and leaves with No
   fails    a file that cannot be deleted in the middle of the removal: everything is back, and leave works once that is repaired
   keep     leave, No: the person logs in as before, without a network too; leave once more, Yes
-  cut      the power cut at seven points of the removal: the local administrator logs in, and leave ends its work
+  cut      the power cut at seven points of the removal, and the VM killed in it: the local administrator logs in, and leave ends its work
   noadmin  no local administrator with a password: nothing is removed, and it says so
   on, off  Remove on the page while the computer runs, and while it is off
 """

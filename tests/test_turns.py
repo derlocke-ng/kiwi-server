@@ -638,7 +638,7 @@ try:
 except KeyboardInterrupt:
     print("stopped")
 """
-        r = subprocess.run([sys.executable, "-c", script], env=dict(os.environ, PYTHONPATH=sys.path[0]),
+        r = subprocess.run([sys.executable, "-c", script], env=dict(os.environ, PYTHONPATH=os.path.dirname(os.path.dirname(careful.__file__))),
                            capture_output=True, text=True)
         self.assertIn("master-turn.sh done job-", r.stdout, r.stderr)
         self.assertIn("stopped", r.stdout)

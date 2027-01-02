@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.460.0 — Reboot unlocks the disk too, told reset links, and install images that go
+
+- **Reboot… unlocks the disk as well:** on the control page and in Kiwi the control node sends the LUKS password once the machine waits for it after the restart, and the question says so. Before, somebody had to press **Unlock disk** at the right moment.
+- **Reset link** has the switch **Tell the person**. It is on: the person sees on their own devices who made the link and when. Switched off for one link, only Activity says it.
+- **Install images are deleted seven days after they were made**, on the control node and on a computer with Kiwi Server. A line beside each says when. **Network settings** has the number of days, 0 keeps them. Kiwi deletes only files it made itself.
+- An apply no longer ends with "the machine restarted before it was through" when systemd read its units again in that second, and one whose script does not arrive whole ends as failed.
+- A machine whose own name lies in another domain has the names of its apps in its certificate, as far as the network's CA may sign them.
+- The audit log stays one chain when a command and the control node write at the same time, and a power cut leaves the last entry whole.
+- Two commands at the same time no longer lose each other's SSH host keys.
+- **On a master with Docker the VPN server comes back by itself again** when it ends after a device was added, changed or removed. Since 2.440.0 Docker took the signal for its new peers for a stop by hand. Masters with Podman are not affected: systemd starts it there.
+- Debian's install media work with a system disk named by `/dev/disk/by-id/…`. The installer stopped with "No root file system is defined".
+- The warning of a missing data disk names its place as the settings do, and offers **Unlock disk** only for an encrypted one.
+- **After a switch of its VPN key a machine keeps the new one.** Its agent could put the old one back when the control node had prepared its role just before the switch.
+- **A Fedora PC whose disk a Tang server opens at start has its names again.** Since 2.458.0 such a PC (Fedora with packages) started without DNS servers until its card was connected again. Kiwi Agent 78 builds its boot image anew by itself; names work from the next restart. OS images such as Bluefin and Debian are not affected.
+- kiwi-modules 0.259.1: the link between two masters comes back at once after a key switch, and the accounts app confirms **Enable** only once Kanidm has answered.
+
 ## 2.459.0 — Empty data disks, safer Offboard and setup codes
 
 - **A data disk that is missing** is named in the warning, with its model and size and the apps that wait for it. Those apps are no second problem, `prune` leaves a store on a missing disk alone, and an apply no longer formats an empty disk that turns up under a data disk's name.

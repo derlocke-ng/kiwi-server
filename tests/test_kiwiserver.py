@@ -4994,6 +4994,26 @@ class TestRouter(Base):
             self.assertEqual(cli.main(["openwrt", f.path, "--via", "d"]), 1)   # d has no static LAN address
         self.assertIn("has no static IP address", err.getvalue())
 
+    def test_a_static_route_goes_to_a_node_with_the_gateway_app_only(self):
+        """No other node takes its LAN into the VPN: the command stops before it writes anything and says what to do. An
+        address is taken as it is, with one line when it is such a node's."""
+        net = {"dhcp": False, "gateway": "192.168.1.1"}
+        f = self.fleet({"defaults": self.base_defaults(), "hosts": {
+            "gate": {"role": "master", "target": "debian", "master": self.master()},
+            "m1": {"role": "node-gw", "network": dict(net, address="192.168.1.5/24"), "node-gw": self.node_gw()},
+            "plain": {"role": "node", "network": dict(net, address="192.168.1.6/24"), "node": {"modules": ["mesh", "vault"]}}}})
+        from io import StringIO
+        for via, rc, said in (("m1", 0, ""), ("192.168.1.5", 0, ""), ("192.168.1.77", 0, ""),
+                              ("192.168.1.6", 0, "warning: 192.168.1.6 is plain, which has no app Gateway: it does not take its LAN into the VPN until that app is on\n"),
+                              ("plain", 1, "Turn on Gateway on plain, apply it, then run this command again")):
+            out, err = StringIO(), StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(cli.main(["openwrt", f.path, "--via", via]), rc, via)
+            self.assertEqual("kiwi_route.gateway=" in out.getvalue(), rc == 0, via)
+            self.assertEqual(out.getvalue() == "", rc == 1, via)
+            self.assertIn(said, err.getvalue())
+            self.assertEqual(err.getvalue().count("Gateway"), 1 if said and rc == 0 else 2 * rc, via)
+
     def test_a_router_counts_as_done_only_when_its_script_ran(self):
         """Add a machine, A router (2 Dec 2026, the lab): the password comes first on stdin, a run without
         one never pops the desktop's password dialog, and a refused login is a failure, not a 255 taken

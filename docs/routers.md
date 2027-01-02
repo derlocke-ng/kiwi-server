@@ -33,6 +33,10 @@ kiwi-server openwrt fleet.yaml --via lime
 kiwi-server openwrt fleet.yaml --via 192.168.1.5
 ```
 
+Only a node with the **Gateway** app takes its LAN into the VPN. The command stops for a
+node without it. Turn on Gateway on that node, apply it, then run the command again. The
+same goes for the static route of a FritzBox or any other router.
+
 Copy the output to the router and run it:
 
 ```sh

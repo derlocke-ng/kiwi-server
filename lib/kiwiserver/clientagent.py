@@ -456,6 +456,10 @@ login_stamp() {
         login_put "$1"
 }
 login_systemctl() { systemctl "$@" >/dev/null 2>&1; }
+login_enabled() {   # By the word, not the exit code: Kanidm's second service is a static one, which is-enabled takes for enabled and nothing
+    # switches off (Fedora 45, lab, 2 Jan 2027). A word that is not known here counts as enabled
+    case $(systemctl is-enabled "$1" 2>/dev/null) in static|indirect|disabled|masked|masked-runtime|not-found) return 1 ;; esac
+}
 login_module() {
     local modules
     modules=$(LC_ALL=C semodule -l --checksum 2>/dev/null) || return 1
@@ -614,7 +618,7 @@ login_begin() {
             if grep -qx kiwi-kanidm2 <<< "$mods"; then echo module || return 1; fi
         fi
         for unit in "${login_units[@]}"; do
-            if login_systemctl is-enabled --quiet "$unit"; then echo "enable $unit" || return 1; fi
+            if login_enabled "$unit"; then echo "enable $unit" || return 1; fi
             if login_systemctl is-active --quiet "$unit"; then echo "start $unit" || return 1; fi
         done
     } > "$lg/moving.new" && login_put moving
@@ -665,7 +669,7 @@ login_remove() {
     login_files_ours && rm -f "$login_rule" && [ ! -e "$login_rule" ] && local_access "$old" || return 1
     login_systemctl disable --now -q "${login_units[@]}" && local_access "$old" || return 1
     for unit in "${login_units[@]}"; do
-        if login_systemctl is-active --quiet "$unit" || login_systemctl is-enabled --quiet "$unit"; then return 1; fi
+        if login_systemctl is-active --quiet "$unit" || login_enabled "$unit"; then return 1; fi
     done
     login_files_ours && rm -f "${login_files[@]:1}" && local_access "$old" || return 1
     for f in "${login_files[@]:1}"; do [ ! -e "$f" ] || return 1; done

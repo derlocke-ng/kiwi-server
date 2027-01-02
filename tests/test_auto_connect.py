@@ -601,6 +601,7 @@ class Harness(unittest.TestCase):
                        .replace("/etc/resolv.conf", self.t + "/sys/resolv.conf").replace("/usr/share/initramfs-tools", self.t + "/sys/no-initramfs-tools")
                        .replace("/usr/lib/dracut/modules.d", self.t + "/sys/no-dracut")
                        .replace("/sys/class/net", self.t + "/sys/net")
+                       .replace("/sys/class/iscsi_session", self.t + "/sys/iscsi_session").replace("/sys/class/nvme", self.t + "/sys/nvme")
                        .replace("/proc/net/", self.t + "/sys/")
                        .replace("/sys/fs/cgroup", self.t + "/sys/cgroup")
                        .replace("/sys/fs/btrfs", self.t + "/sys/btrfs")

@@ -32,6 +32,9 @@ from .util import KiwiError, NamedError
 # _reused) is noticed within half a minute; without it a call through that connection waited
 # forever, and the control page stayed on "Checking your machines…" (lemonaide, 1 Dec 2026).
 ALIVE = ["-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]
+# A takeover's script changes the network of its machine: a switch port or a board may say nothing for longer than half a minute then, and the
+# session has to outlive that. Two minutes.
+ALIVE_TAKEOVER = ["-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=12"]
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ControlMaster=no", "-o", "ControlPath=none"] + ALIVE
 KNOWN_HOSTS = ""   # the fleet's own known_hosts (secrets/known_hosts): set by configure()
 IDENTITIES = []    # private keys of the fleet's admin.ssh_keys that exist next to their .pub

@@ -83,6 +83,7 @@ class HostKey(server.Base):
                 files.append(kw["env"]["KIWI_ASKPASS_FILE"])
                 self.assertEqual(util.read_text(files[0]), "example")
                 self.assertIn("ServerAliveInterval=10", argv)
+                self.assertIn("ServerAliveCountMax=12", argv)       # (two minutes: its script changes the machine's network)
                 if "adopt.sh" in argv[-1]:
                     os.kill(os.getpid(), signal.SIGTERM)
             return self.ssh(argv, **kw)
@@ -90,6 +91,24 @@ class HostKey(server.Base):
             adopt.run(self.host, self.login, runner=stopped, password="example", fingerprint=self.ed[1])
         self.assertEqual(len(files), 2)
         self.assertFalse(os.path.exists(os.path.dirname(files[0])))
+
+    def test_it_waits_for_an_earlier_takeover_that_still_runs_there(self):
+        """In the lab (2 Jan 2027): after Stop its script ran on, and the same takeover again failed at apt's lock."""
+        self.take(fingerprint=self.ed[1])
+        self.assertTrue(self.calls[1][0][-1].startswith(adopt.EARLIER % "/tmp/kiwi-adopt" + "rm -rf /tmp/kiwi-adopt"))
+        box = os.path.dirname(self.known)
+        for name, text in (("pgrep", '[ "$2" = "/tmp/kiwi-adopt/[a]dopt.sh" ] || exit 9; echo x >> %s/asked; [ $(wc -l < %s/asked) -le ${RUNS:-2} ]' % (box, box)), ("sleep", ":")):
+            util.write_text(os.path.join(box, name), "#!/bin/sh\n" + text + "\n", 0o755)
+        for runs, rc, said, asked in (("2", 0, "copied", 3), ("99", adopt.STILL, "", 61)):
+            util.write_text(box + "/asked", "")
+            got = subprocess.run(["sh", "-c", adopt.EARLIER % "/tmp/kiwi-adopt" + "echo copied"], env={"PATH": box + ":" + os.environ["PATH"], "RUNS": runs},
+                                 capture_output=True, text=True)
+            self.assertEqual((got.returncode, got.stdout.strip(), len(util.read_text(box + "/asked").split())), (rc, said, asked), got.stderr)
+
+        def busy(argv, **kw):
+            return subprocess.CompletedProcess(argv, adopt.STILL, b"", b"") if "KIWI_ASKPASS_FILE" in (kw.get("env") or {}) else self.ssh(argv, **kw)
+        with self.assertRaisesRegex(util.KiwiError, "an earlier takeover still runs there"):
+            adopt.run(self.host, self.login, runner=busy, password="example", fingerprint=self.ed[1])
 
     def test_confirm_the_second_key_on_its_port(self):
         self.login = "ssh://" + self.login + ":2200"

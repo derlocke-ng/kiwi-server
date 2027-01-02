@@ -116,6 +116,9 @@ SSH_PASSWORD = "Enter the login password for SSH."
 SUDO_PASSWORD = "Enter the login password for sudo."
 
 
+# Before the copy: a takeover that was stopped here runs on over there until its apt-get is through. Two at once would share one folder (lab, 2 Jan 2027)
+STILL = 75
+EARLIER = "i=0; while pgrep -f '%%s/[a]dopt.sh' >/dev/null 2>&1; do i=$((i+1)); [ $i -le 60 ] || exit %d; sleep 2; done; " % STILL
 ANOTHER_KEY = "It shows another key now."
 OTHER_KEY = "Kiwi knew another key at this address."       # (a machine that had it before, or this one before it was installed anew)
 
@@ -280,7 +283,7 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
         # IdentitiesOnly: an agent with many keys offers them all and the board hangs up before it
         # asks for its password ("Too many authentication failures", 23 Nov 2026)
         opts = ["-o", "ConnectTimeout=15", "-o", "ControlMaster=auto", "-o", "ControlPath=%s/c" % tmp,
-                "-o", "ControlPersist=120", "-o", "IdentitiesOnly=yes"] + remote.ALIVE + remote.jump_opts()
+                "-o", "ControlPersist=120", "-o", "IdentitiesOnly=yes"] + remote.ALIVE_TAKEOVER + remote.jump_opts()
         if remote.KNOWN_HOSTS and os.path.isfile(host.fleet.resolve_path("secrets/admin_ed25519")):
             opts += ["-i", host.fleet.resolve_path("secrets/admin_ed25519")]    # a board kiwi-server built takes it
             # and the person's own keys, which a rented server was ordered with: with an -i, ssh leaves its usual ones out
@@ -293,7 +296,7 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
             opts += ["-o", "NumberOfPasswordPrompts=1", "-o", "BatchMode=no"] if password else ["-o", "BatchMode=yes"]
         # with the copy: what its disk is (atrest.py). A disk that is not encrypted gets no secret, so a machine
         # nobody accepted like that is not taken over at all
-        r = runner(["ssh"] + opts + [login, "rm -rf %s && mkdir -m 0700 %s && tar -xz -C %s && { %s}"
+        r = runner(["ssh"] + opts + [login, EARLIER % dest + "rm -rf %s && mkdir -m 0700 %s && tar -xz -C %s && { %s}"
                                      % (dest, dest, dest, atrest.PROBE)],
                    # (without a password given, ssh asks on this terminal: what it says belongs there too, as "Permission denied, please try again.")
                    input=bundle(host), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE if password is not None else None)
@@ -311,6 +314,8 @@ def run(host, login, runner=subprocess.run, new_host_key=False, password=None, t
                     raise util.NamedError("login-refused", SSH_PASSWORD)
                 if r.returncode == 255:
                     raise KiwiError("Check the user name and its SSH key.")
+        if r.returncode == STILL:
+            raise KiwiError("%s: an earlier takeover still runs there. Try again in a few minutes." % host.name)
         if r.returncode != 0:
             raise KiwiError("%s: could not copy the adopt files to %s" % (host.name, login))
         _remember(login, key, new_host_key or bool(fingerprint) or key == image_key(host))

@@ -11,6 +11,8 @@ is read there.
             the takeover to its end, with its first apply
   cut       the power cut in the middle of the first apply, then the same takeover again: no second machine, no question
   another   another machine at an address that Kiwi knows: said; a wrong password replaces nothing on record; the right one does
+  stop      Stop while the takeover's script runs: nothing of it stays in the control page's memory, and the same takeover again runs through
+  silent    the server's cable out for 60 s while that script runs: the takeover goes on to its end
   cli       the command line in a network of its own: asks the same, sends nothing for a wrong --fingerprint, runs through with the right one
   reload    three applies while `systemctl daemon-reload` runs every 200 ms (backlog 842)
   allow     Allow on a waiting controller without its fingerprint: 400, fingerprint-missing
@@ -418,6 +420,51 @@ def another():
     after = known()
     check(got["job"].get("state") == "ok", "the right key and the right password: the takeover runs to its end", (got["job"], got["log"]))
     check(len(after) == 1 and after != before, "the record is replaced by the key it showed", (before, after))
+    runs_it("its app runs")
+
+
+def script_runs(name):
+    """A takeover under way whose script runs on the server now: its job."""
+    clear()
+    forget()
+    server()
+    got = adopt(name, key_of()["ED25519"], limit=0)
+    check(wait(lambda: deb("pgrep -f /tmp/kiwi-adopt/adopt.sh")[0] == 0, 120, 0.3), "the takeover's script runs on the server")
+    return got["job"]
+
+
+MEMORY = "ls -d /dev/shm/kiwi-adopt-* ${XDG_RUNTIME_DIR:-/run/user/0}/kiwi-adopt-* 2>/dev/null; true"
+
+
+@step
+def stop():
+    """Stop while the takeover's script runs."""
+    jid = script_runs("medlar")
+    before = home(MEMORY)[1]
+    check("kiwi-adopt-" in before and home("cat /dev/shm/kiwi-adopt-*/pw | cmp -s - <(tr -d '\\n' < /root/server.pw); echo $?")[1] == "0", "while it runs its folder is in memory, with the login password", before)
+    got = page("post", "/api/jobs/%s/stop" % jid, "{}")
+    j = page("job", jid, "60")
+    check(got["status"] == 200 and j["job"].get("state") == "stopped", "Stop ends it", (got, j["job"], j["log"]))
+    left = home(MEMORY)[1]
+    check(not left, "after Stop no folder of it is left in memory", left)
+    got = adopt("medlar")
+    check(got["job"].get("state") == "ok", "the same takeover again runs to its end", (got["job"], got["log"]))
+    check(not home(MEMORY)[1], "and leaves none in memory either", home(MEMORY)[1])
+    runs_it("its app runs")
+
+
+@step
+def silent():
+    """The server silent for 60 s while the takeover's script runs."""
+    jid = script_runs("medlar")
+    must(on("%s domif-setlink %s 52:54:00:62:00:10 down" % (V, DEB)), "the cable out")
+    time.sleep(60)
+    state = page("job", jid, "0")["job"].get("state")
+    must(on("%s domif-setlink %s 52:54:00:62:00:10 up" % (V, DEB)), "the cable in")
+    check(state == "running", "after 60 s without the server the job still runs", state)
+    say("      the script after the silence: " + (wait(lambda: deb("pgrep -f /tmp/kiwi-adopt/adopt.sh >/dev/null && echo runs || echo is through", timeout=20)[1], 60) or "?"))
+    got = page("job", jid, "1500")
+    check(got["job"].get("state") == "ok", "the takeover goes on to its end", (got["job"], got["log"]))
     runs_it("its app runs")
 
 

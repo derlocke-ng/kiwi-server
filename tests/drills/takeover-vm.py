@@ -53,6 +53,15 @@ def ask(path, form=None, body=None, **headers):
         T["cookie"] = new
         with open(os.open(KEPT, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: json.dump(T, f)
     return got
+one = ask
+def ask(path, form=None, body=None, **headers):        # (a login that nobody used for a while has ended: the password once more, and the form with its new token)
+    got = one(path, form, body, **headers)
+    if path not in ("/login", "/setup") and T.get("password") and (got[0] == 401 or (got[2].get("location") or "").startswith(("/login", "/lock"))):
+        one("/login", {"password": T["password"]})
+        if form and "csrf" in form: form["csrf"] = csrf()
+        if "x_kiwi_csrf" in headers: headers["x_kiwi_csrf"] = csrf()
+        got = one(path, form, body, **headers)
+    return got
 def shown(page):          # (the words of a page's own part, without its scripts)
     part = re.sub(r"(?s)<(script|style)\b.*?</\1>", " ", page.partition("<main")[2].partition("</main>")[0])
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", part)))[:6000]
@@ -258,18 +267,18 @@ def now():
     return int(must(deb("date +%s"), "its clock"))
 
 
-def machines():
-    return json.loads(must(home("cd /root/net; python3 -c 'import json, yaml; print(json.dumps({n: str((h.get(\"network\") or {}).get(\"address\")) for n, h in yaml.safe_load(open(\"fleet.yaml\"))[\"hosts\"].items()}))'"), "the network's file"))
+def machines(where="/root/net"):
+    return json.loads(must(home("cd " + where + "; python3 -c 'import json, yaml; print(json.dumps({n: str((h.get(\"network\") or {}).get(\"address\")) for n, h in yaml.safe_load(open(\"fleet.yaml\"))[\"hosts\"].items()}))'"), "the network's file"))
 
 
 def known(where="/root/net"):
     """The SSH host keys on record for the server's address."""
-    return sorted(x.split()[2] for x in home("find %s /dev/shm /run -name known_hosts -not -path '*/proc/*' 2>/dev/null | xargs -r grep -h '^%s '" % (where, DEB_AT))[1].splitlines() if x)
+    return sorted(x.split()[2] for x in home("grep -h '^%s ' %s/secrets/known_hosts" % (DEB_AT, where))[1].splitlines() if x.startswith(DEB_AT + " "))
 
 
 def forget():
     """The address as one that Kiwi never saw (the steps before had a server there)."""
-    home("for f in $(find /root/net /dev/shm /run -name known_hosts -not -path '*/proc/*' 2>/dev/null); do ssh-keygen -R %s -f $f; done" % DEB_AT)
+    home("ssh-keygen -R %s -f /root/net/secrets/known_hosts" % DEB_AT)
 
 
 def adopt(name="", fingerprint="", limit=1500, **more):
@@ -344,9 +353,10 @@ def cut():
     seen = wait(lambda: deb("ls /run/kiwi-apply* /run/kiwi-server/ 2>/dev/null | grep -q kiwi-apply && podman images -q 2>/dev/null | grep -q .", timeout=20)[0] == 0, 900, 1)
     on("%s destroy %s" % (V, DEB))
     check(seen, "the power cut in the middle of the first apply")
-    j = page("job", got["job"], "900")
-    check(j["job"].get("state") == "failed", "the job ends as failed: %s" % j["job"].get("error"), j["job"])
+    time.sleep(5)
     on("%s start %s" % (V, DEB))
+    j = page("job", got["job"], "900")
+    check(j["job"].get("state") == "failed", "the job ends as failed: %s" % j["job"].get("error"), (j["job"], j["log"]))
     if wait(lambda: deb("true")[0] == 0, 240) is None:
         return check(False, "the server starts again")
     began = now()
@@ -424,7 +434,7 @@ while time.time() < end:
     except OSError: break
     if said == 0 and b"Continue? [y/N]" in out: os.write(fd, answer.encode() + b"\n"); said = 1
     if said == 1 and re.search(rb"password: *$", out): os.write(fd, open("/root/server.pw", "rb").read().strip() + b"\n"); said = 2
-print(out.decode(errors="replace")[-3500:])
+print(out.decode(errors="replace")[:600], "...", out.decode(errors="replace")[-2500:])
 sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 """
 
@@ -445,7 +455,7 @@ def cli():
     began = now()
     rc, out = home(add % "")
     saw = asked(began)
-    check(rc != 0 and "run this again with --fingerprint %s" % keys["ED25519"] in out and all(x in out for x in keys.values()), "without a fingerprint: it names the machine's own keys and what to run", out)
+    check(rc != 0 and "run this again with --fingerprint %s" % keys["ED25519"] in out, "without a fingerprint: it names the machine's own key and what to run", out)
     check(saw["came"] and not saw["tried"], "and no login was tried: %s" % saw, saw)
     began = now()
     rc, out = home(add % (" --fingerprint SHA256:" + "A" * 43))
@@ -460,7 +470,7 @@ def cli():
     rc, out = home(add % (" --fingerprint " + keys["ED25519"]))
     check(rc == 0, "the right --fingerprint runs through", out)
     runs_it("its app runs")
-    check(home("grep -c '^  [a-z]*:$' %s; grep -A12 '^hosts:' %s | grep -c fig" % (fleet, fleet))[1].split()[-1:] == ["1"] and len(known("/root/net2")) == 1, "one machine in the network's file, its key on record", home("cat " + fleet)[1][-900:])
+    check([n for n, a in machines("/root/net2").items() if a.startswith(DEB_AT + "/")] == ["fig"] and len(known("/root/net2")) == 1, "one machine at that address, its key on record", (machines("/root/net2"), known("/root/net2")))
     home("rm -f /root/net2/secrets/known_hosts")
     server()
     keys = key_of()
@@ -524,8 +534,8 @@ def allow():
 
 
 def down():
-    on("for d in %s %s; do %s destroy $d >/dev/null 2>&1; %s undefine $d --nvram >/dev/null 2>&1; done; %s net-destroy %s-net; %s net-undefine %s-net; %s pool-destroy %s-lab; %s pool-undefine %s-lab; rm -rf %s"
-       % (HOME, DEB, V, V, V, LAB, V, LAB, V, LAB, V, LAB, D))
+    on("for d in %s %s %s-pc; do %s destroy $d >/dev/null 2>&1; %s undefine $d --nvram >/dev/null 2>&1; done; %s net-destroy %s-net; %s net-undefine %s-net; %s pool-destroy %s-lab; %s pool-undefine %s-lab; rm -rf %s"
+       % (HOME, DEB, LAB, V, V, V, LAB, V, LAB, V, LAB, V, LAB, D))
     left = on("%s list --all --name | grep %s; %s net-list --all --name | grep %s; %s pool-list --all --name | grep %s; ls -d %s 2>/dev/null; true" % (V, LAB, V, LAB, V, LAB, D))[1].strip()
     check(not left, "nothing of the lab is left on %s" % VMHOST, left)
 

@@ -9295,7 +9295,9 @@ def make_app(control: Control):
 
     def reach_words(reach, to):
         """Why the first machine's set-up waits (Control.page_reach), as its card says it."""
-        why = ("%s may open it, but has not connected yet: switch its VPN on." % " or ".join(reach["waiting"]) if reach["waiting"] else
+        why = ("%s may open it, but has not connected since the restore: switch its VPN on, or add the device you hold under Devices, in the "
+               "group devices." % " or ".join(reach["waiting"]) if reach["waiting"] and reach.get("restored") else
+               "%s may open it, but has not connected yet: switch its VPN on." % " or ".join(reach["waiting"]) if reach["waiting"] else
                "No device that may open it is on the VPN yet. Add this one under Devices, in the group devices.")
         return "The control page moves to %s when this machine is set up, and opens on the VPN only.\n%s" % (to, why)
 

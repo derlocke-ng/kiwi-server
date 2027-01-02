@@ -12814,6 +12814,19 @@ class Control:
             got = None
         return got if isinstance(got, dict) and got else {"at": None}
 
+    WAS_RESTORED = "restored-at.json"       # the same {at, made} once it is published
+
+    def restored_at(self):
+        """When this network was restored here from a network backup (seconds since the epoch), published since or not; 0: it was not."""
+        for name in (self.RESTORED, self.WAS_RESTORED):
+            try:
+                at = json.loads(util.read_text(os.path.join(self.dir, name))).get("at")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if isinstance(at, (int, float)) and at > 0:
+                return at
+        return 0
+
     def restored_who(self):
         """Whose key opens the secret store again: the controllers in the network backup. One that was removed since is among
         them, and nothing here can tell: a person says who (publish_restored)."""
@@ -12832,7 +12845,7 @@ class Control:
         for n in without:
             self.remove(n, user)
         self._restored_counts()
-        os.remove(os.path.join(self.dir, self.RESTORED))
+        os.replace(os.path.join(self.dir, self.RESTORED), os.path.join(self.dir, self.WAS_RESTORED))
         self.audit(user, "the restored network reaches the machines now (published)")
         self._pieces_stamp = None
         self.publish()
@@ -16998,17 +17011,19 @@ class Control:
         """Could a device open this page once it is on the VPN only (the first machine's "Set up" moves it there)?
         {ok, waiting: [names]}: ok when one that may open the admin pages has connected; `waiting`: those that may and
         have not yet. Without one, a person locks themselves out of a network that has no other door (the first-use
-        walk, 15 Dec 2026)."""
+        walk, 15 Dec 2026). In a network restored here only a connection since the restore counts (`restored`): the master still
+        knows when the PC that is lost connected, and nobody has that one any more (2 Jan 2027)."""
         info = self.fleet_info() or {}
         admin = info.get("admin_groups")
         hosts = info.get("hosts") or []
         if admin is None or hosts and not any(h.get("role") == "master" for h in hosts):    # (no master: no VPN, it opens in the local network)
             return {"ok": True, "waiting": []}
         may = [r["name"] for r in self.device_rows() if not r["name"].endswith("-join") and r["admin"]]
+        since = self.restored_at()
         for n in may[:8]:
-            if (self.device_seen(n) or {}).get("seen"):
+            if ((self.device_seen(n) or {}).get("seen") or 0) > since:
                 return {"ok": True, "waiting": []}
-        return {"ok": False, "waiting": may}
+        return dict({"ok": False, "waiting": may}, **({"restored": True} if since else {}))
 
     SEEN_FOR = 10       # seconds an answer of `device seen` is kept: a page that waits for a phone asks every 5 s
 

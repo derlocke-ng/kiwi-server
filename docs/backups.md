@@ -32,6 +32,7 @@ The network backup file on a USB stick (further below) keeps the network's own s
 
 Fire, water and burglars take the onsite backup server too. In its settings, enter an *offsite copy*: a Nextcloud or another WebDAV folder, a
 Hetzner Storage Box, or any other SFTP server. It gets a second encrypted copy every night and cannot read it.
+Keep its address, user name and password with your recovery key, outside your home: after a fire they are the way back to this copy.
 
 If you have a machine at another site, make it a second backup server instead. The two can keep each other's backups.
 

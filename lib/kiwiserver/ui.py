@@ -2935,7 +2935,7 @@ def size_of(part, whole):
 
 
 OFFSITE_LATE = 36 * 3600     # a complete copy older than this is said in the row (not last night's)
-OFFSITE_HOLDS = "All backups and the newest network backups. Login plus recovery key open them; one alone opens nothing."
+OFFSITE_HOLDS = "All backups and the newest network backups. Only login and recovery key together open them: keep both outside your home."
 
 
 def offsite_row(m, title="Offsite copy", now=None):

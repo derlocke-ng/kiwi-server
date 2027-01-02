@@ -320,6 +320,17 @@ class FirstUse(unittest.TestCase):
             seen["my-phone"] = 5
             self.assertEqual(c.page_reach(), {"ok": True, "waiting": []})
             self.assertEqual(c.own_group(), "devices")
+            # restored here from a network backup: the master still knows when the PC that burnt connected last. That one opens
+            # nothing any more; one that connected since the restore does, before it is published and after
+            for published in (False, True):
+                name = c.WAS_RESTORED if published else c.RESTORED
+                with open(os.path.join(c.dir, name), "w", encoding="utf-8") as fh:
+                    fh.write('{"at": 1000, "made": 10}\n')
+                seen["my-phone"] = 999
+                self.assertEqual(c.page_reach(), {"ok": False, "waiting": ["my-phone"], "restored": True}, name)
+                seen["my-phone"] = 1001
+                self.assertEqual(c.page_reach(), {"ok": True, "waiting": []}, name)
+                os.remove(os.path.join(c.dir, name))
 
     def test_a_device_before_the_master_runs_is_refused_in_words(self):
         from unittest import mock

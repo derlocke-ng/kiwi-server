@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.461.0 — Boot SSH for PCs, the SSH host key at a takeover, and the network menu
+
+- **Boot SSH for PCs and laptops, a switch in the computer's settings, off by default.** When no Tang server opens the disk, **Unlock disk** sends the LUKS password over SSH to the PC that waits at its prompt. At home only, by cable; Debian, Ubuntu and Fedora with packages, not OS images yet. Tang stays the first way, and the prompt on the screen always works. A boot image that cannot be built or has no room changes nothing at the next start.
+- **Taking over a server shows its SSH host key first.** Nobody has confirmed that key yet: compare the fingerprint with the one on the machine, and only then the password is sent. A key that changed in between is refused. The command line asks the same, or takes `--fingerprint`.
+- A waiting controller without a fingerprint can no longer be allowed.
+- **A managed computer that leaves the network asks about its network logins:** keep them, or take logins and admin rights away. They go only where a local administrator with a password is there. **Remove** on the page and in Kiwi Server warns before.
+- **Kiwi Server names the open network at the top left and opens the others from there.** The networks of this computer, **Open fleet file…**, **Start a new network…**, **Join as controller…** and **Restore network…** stand in that menu.
+- **Reboot… in Kiwi Server is the control node's job where it answers,** so the disk is unlocked afterwards here too.
+- Unlock disk waits three minutes for a PC's report, and a PC that waited long at its prompt reports after half a minute instead of one and a half.
+- An OS image that starts the network itself at boot loses the two kernel arguments that the install media had set for it.
+- Install images that an older release made are recognized by every note it wrote beside them. One kind stayed for good; it goes seven days after Kiwi first sees it.
+- Handing over the things of somebody who left goes by the account's ID. Before, a new person with the same name could lose files to the heir when a step was tried again.
+- Files (Nextcloud) sees each device's own address again. Since an update of its web server image every device counted as 127.0.0.1, so one device with a wrong password slowed the sync of everybody.
+- Taking over a server ends by itself when the connection is silent for two minutes, and Stop removes its login password from memory. A second takeover of the same server waits for the first.
+
 ## 2.460.0 — Reboot unlocks the disk too, told reset links, and install images that go
 
 - **Reboot… unlocks the disk as well:** on the control page and in Kiwi the control node sends the LUKS password once the machine waits for it after the restart, and the question says so. Before, somebody had to press **Unlock disk** at the right moment.

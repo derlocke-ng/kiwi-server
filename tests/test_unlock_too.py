@@ -774,6 +774,11 @@ class TestUnlockToo(t.Base):
                 self.assertEqual(got["what"][-1], "Its disk waits for Unlock disk: Unlock it too does that." if waits else
                                  "Its disk unlocks by its Tang servers, when enough of them answer.")
                 self.assertEqual("switch" in asked("pear", "fig", "restart"), waits)
+                # (never "back by itself" beside "waits", also in the log of the job with the switch off: the app session, 2 Jan 2027)
+                self.assertEqual("back by itself" in " ".join(got["what"]), not waits)
+                off = " ".join(asked("pear", "restart", "--no-unlock")["what"])
+                self.assertEqual(off, "It is away for a few minutes. Its disk waits for Unlock disk." if waits else
+                                 "It is away for a few minutes, then back by itself. Its disk unlocks by its Tang servers, when enough of them answer.")
 
     def test_the_question_for_several_names_only_whom_nobody_unlocks(self):
         self.at_home()

@@ -16862,7 +16862,8 @@ def cmd_power(args):
     if host.role in roles:
         rolesmod.resolve_settings(roles[host.role], host, ms)       # its modules: the control page, say
     too = args.porcelain and args.action == "restart" and not self_on and not getattr(args, "no_unlock", False) and _unlocks_too(host)
-    words = powermod.what(host, roles, args.action, self_on, unlocking=_unlocking(args, host), sends=_sent_later(args, fleet, host), switch=too)
+    words = powermod.what(host, roles, args.action, self_on, unlocking=_unlocking(args, host), sends=_sent_later(args, fleet, host), switch=too,
+                           skip=getattr(args, "no_unlock", False) and unlock._way(host) == "by itself" and unlock.waits_for_a_person(host))
     if args.porcelain:
         from . import ui
         print(json.dumps(dict({"host": host.name, "action": args.action, "what": words}, **({"switch": ui.UNLOCK_SWITCH} if too else {}))))

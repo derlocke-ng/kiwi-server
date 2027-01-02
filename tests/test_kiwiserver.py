@@ -3361,14 +3361,17 @@ class TestNetboot(Base):
                 out = self.disk_probe(netboot.HOLDER_PROBE, lsblk)
                 self.assertEqual(netboot.holder_said(out), said, out)
                 self.assertEqual(netboot.swap_said(out), "ok", out)
+            out = self.disk_probe(netboot.HOLDER_PROBE, "/dev/vda4 part\n/dev/vda disk\n", cmdline="coreos.liveiso=fedora-coreos-45 quiet")
+            self.assertEqual(netboot.holder_said(out), "ram", out)         # a live system: nothing of it rests on a disk
 
-    def disk_probe(self, script, root_lsblk, swaps="Filename\tType\tSize\tUsed\tPriority\n", files=None, blkid=""):
+    def disk_probe(self, script, root_lsblk, swaps="Filename\tType\tSize\tUsed\tPriority\n", files=None, blkid="", cmdline="root=/dev/vda4"):
         """`script` (atrest.HOLDS and what reads it) on a machine whose /var/lib is on /dev/mapper/root, its devices as
         `root_lsblk` lists them (NAME TYPE, from it down), its /proc/swaps `swaps`; `files`: swap file -> the device it
-        is on. findmnt, lsblk, clevis and blkid stood in for. Its output."""
+        is on; `cmdline`: how its kernel was started. findmnt, lsblk, clevis and blkid stood in for. Its output."""
         d = os.path.join(self.tmp, "probe")
         os.makedirs(d, exist_ok=True)
         write(os.path.join(d, "swaps"), swaps)
+        write(os.path.join(d, "cmdline"), cmdline + "\n")       # (not this computer's own: it can be a live system itself)
         write(os.path.join(d, "root"), root_lsblk)
         cases = "".join('    *"--target %s") echo %s ;;\n' % (f, dev) for f, dev in (files or {}).items())
         write(os.path.join(d, "findmnt"), '#!/bin/sh\ncase "$*" in\n    *FSTYPE*) echo xfs ;;\n%s    *) echo "/dev/mapper/root[/ostree]" ;;\nesac\n' % cases)
@@ -3380,8 +3383,8 @@ class TestNetboot(Base):
         write(os.path.join(d, "blkid"), "#!/bin/sh\n%s\n" % ("echo %s" % blkid if blkid else "exit 2"))
         for x in ("findmnt", "lsblk", "clevis", "blkid"):
             os.chmod(os.path.join(d, x), 0o755)
-        r = subprocess.run(["sh", "-c", script.replace("/proc/swaps", os.path.join(d, "swaps"))], capture_output=True, text=True,
-                           env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]))
+        script = script.replace("/proc/swaps", os.path.join(d, "swaps")).replace("/proc/cmdline", os.path.join(d, "cmdline"))
+        r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]))
         return r.stdout + r.stderr
 
     def test_a_netboot_node_swaps_only_to_zram_or_an_encrypted_disk(self):

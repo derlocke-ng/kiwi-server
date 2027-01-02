@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -16,6 +17,32 @@ DAY = 86400
 NOW = 1798761600  # 1 Jan 2027
 BARE = "this ISO carries no role and none of its secrets\n"
 RAM = "This ISO carries no role. It has the SSH host key and the administrator password hash.\n"
+
+
+class Wordings(unittest.TestCase):
+    def test_every_wording_ever_written_counts(self):
+        """An ISO of 13 Dec 2026 stayed on a control node for ever: its marker had a wording that the clean-up did not know."""
+        for text in (BARE, RAM, "this ISO carries no role and none of its secrets, only the machine's SSH host key\n",
+                     "This ISO carries no role. It has the SSH host key and its own console password hash.\n"):
+            with tempfile.TemporaryDirectory() as tmp:
+                host = Path(tmp) / "plum"
+                host.mkdir()
+                (host / "plum.iso").write_bytes(b"x" * 4096)
+                (host / "plum.iso.bare").write_text(text)
+                expiry.sweep(tmp, 7, NOW)
+                self.assertTrue((host / ("plum.iso" + expiry.END)).is_file(), text)
+                expiry.sweep(tmp, 7, NOW + 7 * DAY - 60)
+                self.assertTrue((host / "plum.iso").is_file(), text)
+                for more in (1, 3602, 7300):        # (after a gap two looks, an hour apart)
+                    expiry.sweep(tmp, 7, NOW + 7 * DAY + more)
+                self.assertFalse((host / "plum.iso").exists(), text)
+
+    def test_a_new_wording_is_known_here_too(self):
+        lib = Path(__file__).resolve().parents[1] / "lib" / "kiwiserver"
+        said = {m for f in lib.rglob("*.py") if f.name != "mediaexpiry.py"
+                for m in re.findall(r'"((?:this|This) ISO carries no role[^"]*)\\n"', f.read_text(encoding="utf-8"))}
+        self.assertTrue(said)
+        self.assertFalse({m + "\n" for m in said} - set(expiry._BARE))
 
 
 class Media(unittest.TestCase):

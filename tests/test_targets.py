@@ -29,6 +29,11 @@ COMPARED = re.compile(r"""(==|!=)\s*["'](%s)["']|["'](%s)["']\s*(==|!=)|\bin\s*\
 # the same words with another meaning
 OTHER = {("addflow.py", 'if form == "debian":'),           # Add's form for a machine that runs Debian (its key, not a system)
          ("web.py", 'elif form == "debian":'),
+         ("web.py", 'if w["form"] == "debian":'),
+         ("kiwi-server-gui", 'v["name"] = name = v["name"].strip().lower() or ("" if form == "debian" else self.free_name(form))'),
+         ("kiwi-server-gui", 'if form == "debian":'),
+         ("kiwi-server-gui", 'after.asks = "host-key-new" if form == "debian" else ""'),
+         ("kiwi-server-gui", 'on_name=names.append if form == "debian" else None):'),
          ("form.py", 'TARGETS = {s.NAME: s.LABEL for s in sorted(systems.every(), key=lambda s: s.NAME != "ucore")}')}      # which one is listed first
 
 

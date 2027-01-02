@@ -161,6 +161,7 @@ class Leave(unittest.TestCase):
             self.assertFalse((self.root / "sys" / f).exists(), f)
         self.assertEqual(self.read("home/nina/work"), "keep me")
         self.assertFalse(self.agent.exists())
+        self.assertFalse((self.root / "bin/kiwi-client-agent.new").exists())
 
     def test_yes(self):
         self.desktop()
@@ -731,6 +732,7 @@ class Leave(unittest.TestCase):
         self.w("steps", "")
         self.w("sys/kanidm/other", "other")
         self.w("sys/sudoers.d/other", "# other")
+        self.w("bin/kiwi-client-agent.new", self.read("bin/kiwi-client-agent"))     # (a power cut right after the first leave leaves it, lab)
         r = self.leave(answer="yes\n")
         self.assertEqual(r.returncode, 0, r)
         self.assertNotIn("other", self.read("steps"))

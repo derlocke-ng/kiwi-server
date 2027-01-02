@@ -808,7 +808,7 @@ login_start() {
     [ ! -f "$lg/removed" ] || choice=done
     if [ -n "$retry" ]; then
         login_finish || exit 1
-        [ "$choice" = keep ] || { rm -rf "$lg"; rm -f "$0"; }
+        [ "$choice" = keep ] || { rm -rf "$lg"; rm -f "$0" "$0.new"; }
         exit 0
     fi
 }
@@ -1252,7 +1252,7 @@ if [ "${1:-}" = leave ]; then
               echo 'login_start "$@"'
         } > "$0.new" && grep -q '^login_start()' "$0.new" && bash -n "$0.new" &&
             chmod 0755 "$0.new" && sync "$0.new" && mv -f "$0.new" "$0"
-    else rm -f "$0"; fi
+    else rm -f "$0" "$0.new"; fi       # (the second one: left by a power cut right after a leave that kept the logins)
     exit 0
 fi
 if [ "${1:-}" = watch ] || [ "${1:-}" = look ] || [ "${1:-}" = forget ]; then

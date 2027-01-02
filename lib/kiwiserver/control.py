@@ -12816,16 +12816,9 @@ class Control:
 
     WAS_RESTORED = "restored-at.json"       # the same {at, made} once it is published
 
-    def restored_at(self):
-        """When this network was restored here from a network backup (seconds since the epoch), published since or not; 0: it was not."""
-        for name in (self.RESTORED, self.WAS_RESTORED):
-            try:
-                at = json.loads(util.read_text(os.path.join(self.dir, name))).get("at")
-            except (OSError, ValueError, AttributeError):
-                continue
-            if isinstance(at, (int, float)) and at > 0:
-                return at
-        return 0
+    def was_restored(self):
+        """Was this network restored here from a network backup, published since or not? (A mark that cannot be read is one too.)"""
+        return any(os.path.lexists(os.path.join(self.dir, name)) for name in (self.RESTORED, self.WAS_RESTORED))
 
     def restored_who(self):
         """Whose key opens the secret store again: the controllers in the network backup. One that was removed since is among
@@ -17011,25 +17004,32 @@ class Control:
         """Could a device open this page once it is on the VPN only (the first machine's "Set up" moves it there)?
         {ok, waiting: [names]}: ok when one that may open the admin pages has connected; `waiting`: those that may and
         have not yet. Without one, a person locks themselves out of a network that has no other door (the first-use
-        walk, 15 Dec 2026). In a network restored here only a connection since the restore counts (`restored`): the master still
-        knows when the PC that is lost connected, and nobody has that one any more (2 Jan 2027)."""
+        walk, 15 Dec 2026). In a network restored here (`restored`) only one that is on the VPN now counts, by the master's own
+        clock: the master still knows when the PC that is lost connected, and nobody has that one any more (2 Jan 2027)."""
         info = self.fleet_info() or {}
         admin = info.get("admin_groups")
         hosts = info.get("hosts") or []
         if admin is None or hosts and not any(h.get("role") == "master" for h in hosts):    # (no master: no VPN, it opens in the local network)
             return {"ok": True, "waiting": []}
         may = [r["name"] for r in self.device_rows() if not r["name"].endswith("-join") and r["admin"]]
-        since = self.restored_at()
-        for n in may[:8]:
-            if ((self.device_seen(n) or {}).get("seen") or 0) > since:
+        anew = self.was_restored()
+        if anew and may and getattr(self, "_followed", None) in may:        # (one was on it: it may sleep while the person reads on)
+            return {"ok": True, "waiting": []}
+        # eight at a time, each question asks the masters; the next time the next eight: one added last may come last in the list
+        first = getattr(self, "_reach_from", 0) % len(may) if may else 0
+        self._reach_from = first + 8 if len(may) > 8 else 0
+        for n in (may[first:] + may[:first])[:8]:
+            got = self.device_seen(n) or {}
+            if got.get("on") if anew else got.get("seen"):
+                self._followed = n if anew else None        # (one seen before the restore has shown nothing)
                 return {"ok": True, "waiting": []}
-        return dict({"ok": False, "waiting": may}, **({"restored": True} if since else {}))
+        return dict({"ok": False, "waiting": may}, **({"restored": True} if anew else {}))
 
     SEEN_FOR = 10       # seconds an answer of `device seen` is kept: a page that waits for a phone asks every 5 s
 
     def device_seen(self, name):
-        """{name, seen, masters}: when a device last shook hands with each master's VPN server (kiwi-server device
-        seen), for the live row on the last step of Add smartphone (backlog 83). None: no such device, or no answer."""
+        """{name, seen, masters, on}: when a device last shook hands with each master's VPN server, and the masters it is on now
+        (kiwi-server device seen), for the live row on the last step of Add smartphone (backlog 83). None: no such device, or no answer."""
         if self.locked() or not HOST.match(name or "") or name not in self.devices():
             return None
         kept = getattr(self, "_seen", {}).get(name)

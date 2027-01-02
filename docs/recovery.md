@@ -95,7 +95,8 @@ Kiwi Server under **Controllers → This controller → Credential reset → Ask
    When asked for a **New network password**, enter at least 12 characters twice. Keep it.
 
 3. Check on Overview whether all your machines are there. Untick the controllers you removed since that network backup, then press **Publish network**.
-4. Put the phone or PC you hold on the VPN. If it is not one of the devices in the network backup, add it under **Devices** first.
+4. Put the phone or PC you hold on the VPN. If it is already on, switch it off and on again. If it is not one of the devices in the network
+   backup, add it under **Devices** first.
 5. Press **Set up** on the card *This machine takes the place of …*. Never switch the lost machine on again after that.
 
 If it was stolen, rotate the keys as for a stolen controller. If the machines say **Newer service secrets**, the network backup is older than

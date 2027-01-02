@@ -18682,8 +18682,9 @@ def cmd_version(_args):
 # when a device last shook hands with a master's VPN server: its public key asked, never `wg show dump`
 SEEN_SH = """[ -f /etc/kiwi-server/stack.env ] && . /etc/kiwi-server/stack.env
 rt=${STACK_RUNTIME:-podman}
-"$rt" exec "${STACK_PREFIX:-km}-vpn-server" wg show wg0 latest-handshakes 2>/dev/null | awk -v k=%s '$1 == k { print $2 }'
+"$rt" exec "${STACK_PREFIX:-km}-vpn-server" wg show wg0 latest-handshakes 2>/dev/null | awk -v k=%s -v now="$(date +%%s)" '$1 == k { print $2, now }'
 """
+SEEN_ON = 180           # seconds: a device whose tunnel is in use shakes hands anew every two minutes; after three WireGuard drops the old keys
 
 
 def device_public_key(fleet, name, master=None):
@@ -18705,9 +18706,10 @@ def device_public_key(fleet, name, master=None):
     return wgconf.public_key(key)
 
 
-def device_seen(fleet, name, run=None):
+def device_seen(fleet, name, run=None, on=None):
     """{master: when the device last shook hands with its VPN server (seconds since the epoch), 0: never, None: the
-    master did not answer}. The add-a-device page's live row asks this until the phone is on (backlog 83)."""
+    master did not answer}. The add-a-device page's live row asks this until the phone is on (backlog 83). `on`: a set; gets the
+    masters that it is on right now, by the master's own clock (no other one tells how long ago that was)."""
     run = run or remote.run
     out = {}
     for m in fleet.masters():
@@ -18718,6 +18720,8 @@ def device_seen(fleet, name, run=None):
             out[m.name] = None
             continue
         out[m.name] = int(said[0]) if said and said[0].isdigit() else 0
+        if on is not None and out[m.name] and said[1:] and said[1].isdigit() and int(said[1]) - out[m.name] <= SEEN_ON:
+            on.add(m.name)
     return out
 
 
@@ -19033,9 +19037,10 @@ def cmd_device(args):
         if not args.name:
             raise KiwiError("which device? kiwi-server device seen <network> <name>")
         fleet, _roles, _ms = load(args)
-        seen = device_seen(fleet, args.name.strip().lower())
+        on = set()
+        seen = device_seen(fleet, args.name.strip().lower(), on=on)
         if args.porcelain:
-            print(json.dumps({"name": args.name, "seen": max([t for t in seen.values() if t] or [0]), "masters": seen}))
+            print(json.dumps({"name": args.name, "seen": max([t for t in seen.values() if t] or [0]), "masters": seen, "on": sorted(on)}))
             return 0
         for m, t in seen.items():
             util.say("%s on %s: %s" % (args.name, m, "no answer" if t is None else "not seen yet" if not t

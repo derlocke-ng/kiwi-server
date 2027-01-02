@@ -23805,6 +23805,12 @@ class TestWeb(WebBase):
         with mock.patch.object(cli, "device_public_key", lambda f, n, m=None: "pub+key/="), \
                 mock.patch.object(cli.remote, "reach", lambda h: "admin@" + h.name):
             self.assertEqual(cli.device_seen(fleet, "annas-phone", run=run), {"sorbet": 1796000000, "crumble": None})
+            # on it now: by the master's own clock, whatever this computer's says
+            for said, now in ((b"1796000000 1796000180\n", {"sorbet"}), (b"1796000000 1796000181\n", set()), (b"1796000000\n", set()),
+                              (b"0 1796000000\n", set()), (b"", set())):
+                on = set()
+                cli.device_seen(fleet, "annas-phone", run=lambda tgt, script, timeout=None, out=said: out, on=on)
+                self.assertEqual(on, {"sorbet", "crumble"} if now else set(), said)
         self.assertIn("latest-handshakes", asked[0][1])
         self.assertIn("-v k=pub+key/= ", asked[0][1])                # its public key only
         self.assertNotIn("dump", asked[0][1])                         # never the keys of the others

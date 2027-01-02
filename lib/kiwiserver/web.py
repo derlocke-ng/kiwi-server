@@ -9295,8 +9295,11 @@ def make_app(control: Control):
 
     def reach_words(reach, to):
         """Why the first machine's set-up waits (Control.page_reach), as its card says it."""
-        why = ("%s may open it, but has not connected since the restore: switch its VPN on, or add the device you hold under Devices, in the "
-               "group devices." % " or ".join(reach["waiting"]) if reach["waiting"] and reach.get("restored") else
+        if reach["ok"]:         # (it came on between two questions)
+            return "The control page moves to %s when this machine is set up. A device of yours is on the VPN: load this page again." % to
+        why = ("%s may open it, but is not on the VPN now: switch its VPN on, or off and on again. Is it lost? Add the device you hold "
+               "under Devices, in the group %s." % (" or ".join(reach["waiting"]), control.own_group() or "devices")
+               if reach["waiting"] and reach.get("restored") else
                "%s may open it, but has not connected yet: switch its VPN on." % " or ".join(reach["waiting"]) if reach["waiting"] else
                "No device that may open it is on the VPN yet. Add this one under Devices, in the group devices.")
         return "The control page moves to %s when this machine is set up, and opens on the VPN only.\n%s" % (to, why)
@@ -10666,8 +10669,8 @@ def make_app(control: Control):
 
     @app.get("/api/devices/{name}/seen")
     def api_device_seen(request: Request, name: str):
-        """{name, seen, masters}: when a device last shook hands with each master's VPN server (seconds since the
-        epoch; 0: not yet), for the live row "waiting for NAME on the VPN" on the last step of adding it."""
+        """{name, seen, masters, on}: when a device last shook hands with each master's VPN server (seconds since the
+        epoch; 0: not yet) and the masters it is on now, for the live row "waiting for NAME on the VPN" on the last step of adding it."""
         if not bearer(request) and not user(request):
             return JSONResponse({"error": "who?"}, status_code=401)
         got = control.device_seen(name.strip().lower())

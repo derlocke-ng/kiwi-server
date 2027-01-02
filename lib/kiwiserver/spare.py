@@ -41,7 +41,7 @@ STAYS = {
     "open-due": "It goes with the store itself, at a hand-over only.",
     "auto.key": "opens the store at boot, on this machine alone", "auto.jwe": "opens the store at boot, on this machine alone",
     "auto.jwe.json": "opens the store at boot, on this machine alone",
-    "charge": "each machine's own role", "spares.json": "who has this machine's data", "spare-has": "what this machine's spare has",
+    "restored-at.json": "that the network was restored on this machine", "charge": "each machine's own role", "spares.json": "who has this machine's data", "spare-has": "what this machine's spare has",
     "health.json": "the history of status checks", "jobs": "jobs end with the machine that ran them",
     "queue.json": "Only the control node that accepted these jobs may start them.",
     "boots.json": "only this control node compares the boots its machines reported to it",

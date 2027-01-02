@@ -321,16 +321,23 @@ class FirstUse(unittest.TestCase):
             self.assertEqual(c.page_reach(), {"ok": True, "waiting": []})
             self.assertEqual(c.own_group(), "devices")
             # restored here from a network backup: the master still knows when the PC that burnt connected last. That one opens
-            # nothing any more; one that connected since the restore does, before it is published and after
-            for published in (False, True):
-                name = c.WAS_RESTORED if published else c.RESTORED
-                with open(os.path.join(c.dir, name), "w", encoding="utf-8") as fh:
-                    fh.write('{"at": 1000, "made": 10}\n')
-                seen["my-phone"] = 999
-                self.assertEqual(c.page_reach(), {"ok": False, "waiting": ["my-phone"], "restored": True}, name)
-                seen["my-phone"] = 1001
-                self.assertEqual(c.page_reach(), {"ok": True, "waiting": []}, name)
-                os.remove(os.path.join(c.dir, name))
+            # nothing any more; one that is on the VPN now does, before it is published and after. A mark that cannot be read counts
+            on = []
+            with mock.patch.object(c, "device_seen", lambda n: {"name": n, "seen": seen.get(n, 0), "on": on if n == "z-phone" else []}):
+                for name, said in ((c.RESTORED, '{"at": 1000, "made": 10}\n'), (c.WAS_RESTORED, '{"at": 1000}\n'), (c.WAS_RESTORED, "")):
+                    with open(os.path.join(c.dir, name), "w", encoding="utf-8") as fh:
+                        fh.write(said)
+                    self.assertEqual(c.page_reach(), {"ok": False, "waiting": ["my-phone"], "restored": True}, name)
+                    # the one added last stands last of twelve: each look asks eight, and the next look the others
+                    rows[2:] = [{"name": "old-%d" % i, "groups": ["devices"], "admin": True} for i in range(10)] + [
+                        {"name": "z-phone", "groups": ["devices"], "admin": True}]
+                    on[:] = ["sorbet"]
+                    self.assertIn(True, [c.page_reach()["ok"] for _ in range(2)], name)
+                    on[:] = []
+                    self.assertTrue(c.page_reach()["ok"])          # it sleeps again: it has shown that it can
+                    del rows[2:]                                    # (removed: it counts no more)
+                    self.assertFalse(c.page_reach()["ok"])
+                    os.remove(os.path.join(c.dir, name))
 
     def test_a_device_before_the_master_runs_is_refused_in_words(self):
         from unittest import mock

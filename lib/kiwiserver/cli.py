@@ -6851,7 +6851,7 @@ def cmd_openwrt(args):
     if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}@[0-9.]+", args.apply):
         raise KiwiError("--apply takes the router's login, like root@192.168.1.1")
     import tempfile
-    with tempfile.TemporaryDirectory(prefix="kiwi-router-", dir=remote.ram_folder()) as tmp:
+    with backupmod.stopped_as_interrupt(), tempfile.TemporaryDirectory(prefix="kiwi-router-", dir=remote.ram_folder()) as tmp:
         env = remote.askpass_env(password, tmp) if password else remote.no_desktop_askpass()
         opts = ["-o", "ConnectTimeout=15", "-o", "StrictHostKeyChecking=accept-new", "-o", "IdentitiesOnly=yes"] + remote.jump_opts()
         if remote.KNOWN_HOSTS:

@@ -86,7 +86,12 @@ class Leave(unittest.TestCase):
                         if [ -n "$EDIT" ]; then echo manual > T/sys/kanidm/config; fi
                         step services
                     else echo other >> T/steps; fi ;;
-                is-active|is-enabled) if [[ $* = *getty* ]]; then test ! -f T/no-console; else grep -qx on T/services; fi ;;
+                is-enabled) # (word and exit code of the real one. Kanidm's package has its second service without [Install])
+                    if [[ $* = *kanidm-unixd-tasks* ]]; then word=$(cat T/tasks-word 2>/dev/null || echo static)
+                    elif grep -qx on T/services; then word=enabled; else word=disabled; fi
+                    echo "$word"
+                    case $word in enabled|enabled-runtime|static|indirect) exit 0 ;; not-found) exit 4 ;; *) exit 1 ;; esac ;;
+                is-active) if [[ $* = *getty* ]]; then test ! -f T/no-console; else grep -qx on T/services; fi ;;
                 esac''',
             "authselect": '''p=T/sys/authselect/custom/kanidm
                 case $1 in
@@ -156,6 +161,7 @@ class Leave(unittest.TestCase):
             self.assertFalse((self.root / "sys" / f).exists(), f)
         self.assertEqual(self.read("home/nina/work"), "keep me")
         self.assertFalse(self.agent.exists())
+        self.assertFalse((self.root / "bin/kiwi-client-agent.new").exists())
 
     def test_yes(self):
         self.desktop()
@@ -243,6 +249,26 @@ class Leave(unittest.TestCase):
                 self.assertIn("restored", r.stdout + r.stderr)
                 self.assertTrue((self.root / "agent/conf").exists())
                 self.intact()
+
+    def test_a_service_is_off_by_the_word_systemd_gives(self):
+        self.desktop()
+        saved = self.enterContext(tempfile.TemporaryDirectory())
+        shutil.copytree(self.t, saved, dirs_exist_ok=True)
+        for word, off in (("static", True), ("indirect", True), ("disabled", True), ("masked", True), ("not-found", True),
+                          ("enabled", False), ("enabled-runtime", False), ("linked", False), ("a-new-word", False)):
+            with self.subTest(word=word):
+                shutil.rmtree(self.t)
+                shutil.copytree(saved, self.t)
+                self.w("tasks-word", word + "\n")
+                r = self.leave("--logins", "remove")
+                if off:
+                    self.assertEqual(r.returncode, 0, r)
+                    self.removed()
+                else:
+                    self.assertNotEqual(r.returncode, 0, r)
+                    self.assertIn("restored", r.stdout)
+                    self.assertTrue((self.root / "agent/conf").exists())
+                    self.intact()
 
     def test_hand_edits(self):
         self.desktop()
@@ -706,6 +732,7 @@ class Leave(unittest.TestCase):
         self.w("steps", "")
         self.w("sys/kanidm/other", "other")
         self.w("sys/sudoers.d/other", "# other")
+        self.w("bin/kiwi-client-agent.new", self.read("bin/kiwi-client-agent"))     # (a power cut right after the first leave leaves it, lab)
         r = self.leave(answer="yes\n")
         self.assertEqual(r.returncode, 0, r)
         self.assertNotIn("other", self.read("steps"))
@@ -1092,7 +1119,7 @@ class Leave(unittest.TestCase):
         self.shadow(name="root")
         for tool in ("systemctl", "semodule"):
             path = "bin/" + tool
-            noise = f'echo "{tool} warning" >&2\n[ "$1" = -l ] || echo "{tool} message"\n'
+            noise = f'echo "{tool} warning" >&2\n[[ $1 = -l || $1 = is-enabled ]] || echo "{tool} message"\n'
             self.w(path, self.read(path).replace("case", noise + "case", 1), 0o755)
         for fail in ("check", "module", ""):
             with self.subTest(fail=fail):

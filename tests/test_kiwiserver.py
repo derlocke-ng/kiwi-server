@@ -1765,6 +1765,9 @@ class TestAdopt(Base):
         tgt = adoptmod.run_coreos(self.coreos_host(), "core@192.168.1.30", "echo role\n", key="/starter/id_ed25519", runner=runner)
         self.assertEqual(tgt, "core@192.168.1.30")
         self.assertEqual(len(calls), 3)
+        for argv, _data in calls:
+            self.assertIn("ServerAliveInterval=10", argv)
+            self.assertIn("ServerAliveCountMax=12", argv)
         self.assertIn("cryptsetup status root", calls[0][0][-1])
         self.assertIn("/starter/id_ed25519", calls[1][0])
         self.assertIn("BatchMode=yes", calls[1][0])

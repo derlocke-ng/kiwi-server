@@ -98,7 +98,7 @@ def run_coreos(host, login, role_script, key=None, runner=subprocess.run):
     """Take over a machine that runs CoreOS: copy the files and run the script, as `login`
     (the user the starter made, with sudo) with `key`. Returns the admin target."""
     from ... import adopt
-    opts = ["-o", "ConnectTimeout=15", "-o", "BatchMode=yes"]
+    opts = ["-o", "ConnectTimeout=15", "-o", "BatchMode=yes"] + remote.ALIVE_TAKEOVER
     if key:
         opts += ["-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"]
     if remote.KNOWN_HOSTS:

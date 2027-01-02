@@ -12979,7 +12979,7 @@ class TestUnlock(Base):
             with self.subTest(via=via, earlier=earlier), mock.patch.object(remote, "KNOWN_HOSTS", "/nowhere/known_hosts"), \
                     mock.patch.object(remote, "_answers", lambda addr, port=22, timeout=2: True), mock.patch.object(luks, "at_first_boot", lambda _h: True), \
                     mock.patch.object(luks, "earlier_keys", lambda _h: earlier), mock.patch.object(luks, "shown_key", luks.one_time_key), \
-                    mock.patch.object(unlock, "ways_in", lambda *_a, **_k: [("192.0.2.9", 2222, via)]), mock.patch.object(unlock, "_not_sure", lambda *_a: False):
+                    mock.patch.object(unlock, "ways_in", lambda *_a, **_k: [("192.0.2.9", 2222, via)]), mock.patch.object(unlock, "_not_sure", lambda *_a, **_k: False):
                 self.assertTrue(unlock.type_key(h, runner=runner, sleep=lambda s: None))
             self.assertEqual(seen, [(first, "[192.0.2.9]:2222 ssh-ed25519 AAAAmine\n")])
             self.assertEqual(util.read_text(pinned), "[192.0.2.9]:2222 ssh-ed25519 AAAAmine\n")

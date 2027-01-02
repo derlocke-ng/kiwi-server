@@ -6855,6 +6855,14 @@ def cmd_openwrt(args):
         wg = routermod.parse_wireguard(util.read_text(fleet.resolve_path(args.wireguard)))
     if args.via:
         via = args.via
+        # only a gateway node carries its LAN into the VPN (kiwi-modules 0.260.0): any other one drops what the router sends it
+        closed = {h.name: str(h.cfg["network"].get("address") or "").split("/", 1)[0] for h in fleet.hosts.values()
+                  if h.role in roles and roles[h.role].node_type == "node" and "gateway" not in h.modules}
+        if via in closed:
+            raise KiwiError("%s does not take its LAN into the VPN: only a machine with the app Gateway does. Turn on Gateway on %s, "
+                            "apply it, then run this command again" % (via, via))
+        for name in (n for n, a in closed.items() if a == via):
+            util.warn("%s is %s, which has no app Gateway: it does not take its LAN into the VPN until that app is on" % (via, name))
         if via in fleet.hosts:   # a gateway node: its static LAN address
             addr = fleet.hosts[via].cfg["network"].get("address")
             if fleet.hosts[via].cfg["network"].get("dhcp", True) or not addr:

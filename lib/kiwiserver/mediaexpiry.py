@@ -22,8 +22,11 @@ _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 _NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
 _IMAGES = (".iso", ".iso.thin", ".img", ".img.xz")
+# every wording Kiwi ever wrote beside an ISO (the third stood on a control node's ISO of 13 Dec 2026, which was kept for ever)
 _BARE = ("this ISO carries no role and none of its secrets\n",
-         "This ISO carries no role. It has the SSH host key and the administrator password hash.\n")
+         "This ISO carries no role. It has the SSH host key and the administrator password hash.\n",
+         "this ISO carries no role and none of its secrets, only the machine's SSH host key\n",
+         "This ISO carries no role. It has the SSH host key and its own console password hash.\n")
 
 
 @contextlib.contextmanager

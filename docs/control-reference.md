@@ -1449,6 +1449,9 @@ kiwi-server accounts ~/kiwi/fleet.yaml handover carla cloud@papaya anna     # do
 An account that is enabled stays so: this command only moves the things. Two hand-overs in one app wait for each other. When somebody else
 has the things already, the command names them and changes nothing.
 
+When two accounts had the name one after the other, the command moves nothing and lists both with their IDs. Write `carla/ID` for the one
+you mean. An offboarding always moves the things of the account it began with.
+
 ### What stays open
 
 An app may keep somebody logged in until its own session ends. Remove their sessions in

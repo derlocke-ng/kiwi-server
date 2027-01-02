@@ -10346,12 +10346,15 @@ def accounts_erase(args, fleet, roles, acc, what, rest):
 def accounts_handover(args, fleet, roles, ms, acc):
     """accounts handover NAME: what they own in Nextcloud, Forgejo, Paperless and Immich, and who could take it over (JSON).
     accounts handover NAME APP@MACHINE PERSON: done there (handover.py). When their account is disabled, their access in that app ends first.
-    A network without the accounts app (`acc` None) goes by the names of the apps' own users, and theirs is off first; PERSON - only does that."""
+    A network without the accounts app (`acc` None) goes by the names of the apps' own users, and theirs is off first; PERSON - only does that.
+    NAME/ID: the account with that id, whoever has the name by now (an offboarding, offboard.who); NAME/-: nobody's account, the apps' own user."""
     from . import erase as erasemod, handover, people as peoplemod
     rest = [a.strip() for a in args.arg or []]
     if len(rest) not in (1, 3) or not rest[0]:
         raise KiwiError("accounts handover NAME, or accounts handover NAME APP@MACHINE PERSON")
-    name = rest[0].lower()
+    name, _sl, pid = rest[0].lower().partition("/")
+    if _sl and pid != "-" and not (acc is not None and peoplemod.ID.fullmatch(pid)):
+        raise KiwiError("accounts handover NAME/ID: %s" % ("not the id of an account" if acc is not None else "this network has no accounts"))
     hosts = [h for h in fleet.hosts.values() if h.role in roles and not h.validate(roles) and not h.standby_of]
     for h in hosts:
         rolesmod.resolve_settings(roles[h.role], h, ms)
@@ -10363,8 +10366,13 @@ def accounts_handover(args, fleet, roles, ms, acc):
     def ids(who):
         """({the ids of an account of this name}, {id: name} of the accounts there are)."""
         got, now = erasemod.ids(there, who, remote.run, remote.reach, args.ssh, off)
+        if who == name and not _sl and len(rest) == 3 and len(got) > 1:         # (the things of the one are not the other's)
+            raise KiwiError("%d accounts had the name %s. Say whose things go: %s" % (len(got), name, ", ".join(
+                "%s/%s (%s)" % (name, x["id"], "deleted %s" % x["until"] if x["until"] else "there now") for x in got)))
         return ([erasemod.meant({"ids": got})] if erasemod.meant({"ids": got}) else []), now
     mine, names = ids(name) if there else ([], None)
+    if _sl:
+        mine = [pid] if pid != "-" else []
     if len(rest) == 1:
         apps, away = handover.look(machines, name, mine, names), {(names or {}).get(i) for i in off}
         print(json.dumps({"name": name, "apps": [dict(x, people=[p for p in x["people"] if p[0] not in away]) for x in apps]}))

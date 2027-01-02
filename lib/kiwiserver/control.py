@@ -7276,9 +7276,9 @@ class Control:
             if len(hosts) != 1 or not MODULE.match(module or "") or not (pairs or at == "=") or not all(handover.PAIR.fullmatch(p) for p in pairs):
                 raise KiwiError("which user of which app on which machine, and whose is it?")
             return list(self.kiwi) + ["accounts", self.fleet_path, "join", "%s@%s" % (module, hosts[0])] + pairs
-        if action == "handover":            # module: the app; hosts: its machine; at: WHO>TO, TO "-" for nobody
+        if action == "handover":            # module: the app; hosts: its machine; at: WHO>TO, WHO as offboard.who says it, TO "-" for nobody
             who, _gt, to = at.partition(">")
-            if len(hosts) != 1 or not MODULE.match(module or "") or not PERSON.fullmatch(who) or not (to == "-" or handover.USER.fullmatch(to)):
+            if len(hosts) != 1 or not MODULE.match(module or "") or not re.fullmatch(PERSON.pattern + "/([0-9a-f-]{36}|-)", who) or not (to == "-" or handover.USER.fullmatch(to)):
                 raise KiwiError("whose, in which app on which machine, and to whom?")
             return list(self.kiwi) + ["accounts", self.fleet_path, "handover", who, "%s@%s" % (module, hosts[0]), to]
         if action == "rotate-ring":         # module: the ring; hosts: left out (gone for good)
@@ -7775,7 +7775,7 @@ class Control:
             if action in ("move", "move-gone", "switch", "switch-gone", "old-data"):
                 more = {"part": module.strip()}
             if action == "handover":
-                more = {"part": module.strip(), "name": at.partition(">")[0], "to": at.partition(">")[2]} if ">" in at else {
+                more = {"part": module.strip(), "name": at.partition(">")[0].partition("/")[0], "to": at.partition(">")[2]} if ">" in at else {
                     "part": module.strip(), "name": ", ".join(self._joins_of(module.strip(), hosts[0]) if at == "=" else [p.partition("=")[2] for p in at.split(",")])}
             if action == "self-update":     # from which release to which
                 more = {"part": "%s to %s" % (VERSION, at.strip())}

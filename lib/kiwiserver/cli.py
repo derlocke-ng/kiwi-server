@@ -2452,7 +2452,7 @@ def forget_machine(state, name, formatted=False, clients=()):
     """A machine that left, out of what the network remembers. `formatted`: the network backup on its boot partition went with that."""
     from . import partmove
     for key in (unlock.BOOT_SSH, BOOT_LEFT, "applied", "apply_waiting", "adopted", "backup_clients", "backed_up", "rendered", "rendered_system", "rendered_data", "role_failed", "renewed", "hold",
-                "hold_parts", "off", "installed_media", "luks_tried", "lost", "seen_ok", "gone", "acted", "cases", "saves", "erase", renewmod.KEY, renewmod.FAILED):
+                "hold_parts", "off", "installed_media", "luks_tried", "lost", "seen_ok", "gone", "coming", "acted", "cases", "saves", "erase", renewmod.KEY, renewmod.FAILED):
         if isinstance(state.get(key), dict):
             state[key].pop(name, None)
     for key in ("backup_last", "standby_kept"):
@@ -3387,11 +3387,44 @@ def mark_off(fleet, name, off):
         if off:
             unlock.end_restart(state, name)
             marks[name] = int(time.time())
+            (state.get("coming") or {}).pop(name, None)
         else:
             marks.pop(name, None)
         if not marks:
             state.pop("off")
     change_state(fleet, do)
+
+
+# How long a machine may be silent after this computer unlocked its disk or restarted it, before that is a fault or its normal state again
+COMING = {"unlocked": 300, "restarted": 600}        # (a restart: as long as watchdog.PLANNED_WAIT)
+
+
+def mark_coming(fleet, name, why):
+    """Its disk was unlocked from here, or it was restarted from here: until it answers it is starting, and neither suspended nor
+    unreachable. Without a control node nobody else says so: a machine off on demand stood there as Suspended while it
+    started (the owner, 2 Jan 2027)."""
+    with contextlib.suppress(KiwiError, OSError):       # (a word for the next look only: the unlock or the restart is done)
+        change_state(fleet, lambda st: st.setdefault("coming", {}).update({name: {"at": int(time.time()), "why": why}}))
+
+
+def coming(state, name, now=None):
+    """{"at", "why"} while that holds, else None."""
+    got = (state.get("coming") or {}).get(name)
+    if not isinstance(got, dict) or got.get("why") not in COMING or not isinstance(got.get("at"), (int, float)):
+        return None
+    return got if 0 <= (time.time() if now is None else now) - got["at"] < COMING[got["why"]] else None
+
+
+def came_back(fleet, state, rows):
+    """The machines of `rows` that answer are not on their way any more. One that was told to restart answers for some seconds more:
+    it is back once it runs for less time than that is ago."""
+    def back(o):
+        got = coming(state, o["host"])
+        up = (o.get("facts") or {}).get("uptime")
+        return not got or got["why"] != "restarted" or not isinstance(up, (int, float)) or up < time.time() - got["at"]
+    there = [o["host"] for o in rows if o.get("ok") and o["host"] in (state.get("coming") or {}) and back(o)]
+    if there:
+        change_state(fleet, lambda st: [(st.get("coming") or {}).pop(n, None) for n in there])
 
 
 def record_backed_up(fleet, *rows):
@@ -10984,6 +11017,12 @@ def cmd_status(args):
             # (it may dial its masters from an address they do not know, and then it is neither asleep nor off)
             here = place is not None or ((asleepmod.now_asleep(h) or h.cfg.get("on_demand"))
                                          and h.name in relaymod.participants(fleet) and any(dials_from(h)))
+            on_its_way = coming(remembered, h.name) if place is None else None
+            if on_its_way:                                 # unlocked or restarted from here a moment ago
+                word = "%s %s" % (on_its_way["why"], util.at(on_its_way["at"]))
+                state = "starting" if on_its_way["why"] == "unlocked" else "restarting"
+                return {"host": h.name, "target": tgt, "ok": False, "output": str(e), "locked": False, "problems": [], "facts": {}, "soon": True,
+                        "state": state, "notes": [word], "details": [{"title": state.capitalize(), "line": word.capitalize(), "info": ""}]}
             if not here and asleepmod.now_asleep(h):       # sleeping, as it should by its window: no problem, no message
                 until = asleepmod.window(h)[1]
                 early = "Wake-on-LAN wakes it earlier" if wakemod.came(h, wakemod.known(fleet).get(h.name))[0] else ""
@@ -11095,6 +11134,7 @@ def cmd_status(args):
                 if o["ok"] and o["facts"].get("applied"):
                     record_applied(fleet, o["host"], only_new=True)
                 record_backed_up(fleet, o)
+                came_back(fleet, remembered, [o])
                 if any(p.get("key") in facts.CONTAINER_KEYS for p in o["problems"]):
                     name_under_parts(fleet.hosts[o["host"]], roles, ms, o["problems"])
                 print(json.dumps(o), flush=True)
@@ -11106,6 +11146,7 @@ def cmd_status(args):
         out = list(pool.map(ask, hosts))
     record_applied(fleet, *[o["host"] for o in out if o["ok"] and o["facts"].get("applied")], only_new=True)
     record_backed_up(fleet, *out)
+    came_back(fleet, remembered, out)
     for o in out:                       # one after the other: the renderer is not shared between threads
         if any(p.get("key") in facts.CONTAINER_KEYS for p in o["problems"]):
             name_under_parts(fleet.hosts[o["host"]], roles, ms, o["problems"])
@@ -16863,6 +16904,8 @@ def cmd_power(args):
             with _restart_window(fleet, roles, ms, host) if args.action == "restart" and not skip else contextlib.nullcontext():
                 take.pending = pair  # Asynchronous. The machine ends this turn at boot.
                 powermod.run(host, args.action, args.ssh)
+            if args.action == "restart":
+                mark_coming(fleet, host.name, "restarted")
         except (KiwiError, OSError, KeyboardInterrupt) as e:
             if carefulmod.restart_refused(e):
                 take.pending = False
@@ -17653,12 +17696,14 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
             if forward and by:   # its Tang server comes to it through a tunnel
                 try:
                     unlock.open_disk(h, servers, ring=ring, address=address, port=port, timeout=timeout, tunnels=tunnels)
+                    mark_coming(fleet, name, "unlocked")
                     util.say("%s is unlocked. It boots." % name)
                     continue
                 except (unlock.NotForwarded, KiwiError) as e:
                     if ring or not unlock.takes_password(h) or isinstance(e, unlock.NotKnown) or not person:
                         raise
             elif by and _left_boot(h, tunnels):     # its Tang servers opened it within seconds
+                mark_coming(fleet, name, "unlocked")
                 util.say("%s is unlocked. It boots." % name)
                 continue
             if ring:            # one Tang server asked for (--ring): that way only, never its LUKS password instead
@@ -17666,6 +17711,7 @@ def unlock_disks(fleet, servers, names, planned=False, minutes=None, ring=None, 
             if not person and unlock.wanted(h):
                 raise KiwiError("its Tang servers did not open it: its LUKS password is not sent by itself")
             unlock.type_key(h, address=address, port=port, timeout=timeout, tunnels=tunnels)
+            mark_coming(fleet, name, "unlocked")
             util.say("%s is unlocked. It boots." % name)
         except unlock.NoPrompt as e:
             if len(hosts) == 1:

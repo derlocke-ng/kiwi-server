@@ -943,7 +943,7 @@ After 24 hours it sets a new network password and recovery key. A second admin c
 {% elif bad %}<div class="banner bad">{{ bad|length }} of {{ machines|length }} machines {{ "is" if bad|length == 1 else "are" }} critical or unreachable</div>
 {% elif silent %}<div class="banner bad">{{ silent|length }} {{ "service is" if silent|length == 1 else "services are" }} unreachable</div>
 {% elif warn %}<div class="banner warn">Everything runs. {{ warn|length }} {{ "machine has a warning" if warn|length == 1 else "machines have warnings" }}.</div>
-{% elif machines|selectattr("state", "in", ["restarting", "off"])|list %}<div class="banner ok">Nothing is wrong. {{ machines|selectattr("state", "in", ["restarting", "off"])|list|length }} restarting or switched off.</div>
+{% elif machines|selectattr("state", "in", ["restarting", "starting", "off"])|list %}<div class="banner ok">Nothing is wrong. {{ machines|selectattr("state", "in", ["restarting", "starting", "off"])|list|length }} restarting or switched off.</div>
 {% else %}<div class="banner ok">{{ "All " ~ machines|length ~ " machines are OK" if machines|length != 1 else "The machine is OK" }}</div>{% endif %}
 {% if error %}<p class="bad">{{ error }}</p>{% endif %}
 {% for line in link_notices %}<div class="list"><div class="row"><span class="rt">Reset link</span><span class="ra muted">{{ line.text }}</span></div></div>{% endfor %}
@@ -1207,7 +1207,7 @@ is named first.</span></p>
 <input type="hidden" name="action" value="remove"><input type="hidden" name="host" value="{{ m.name }}">
 <button>Remove {{ m.name }}</button></form>
 <p><a href="/hosts/{{ m.name }}/remove#erase">Remove and erase…</a></p></div></details>
-{% endmacro %}{% macro overview_extras() %}{% if m.state in ["asleep", "restarting", "off"] %}<div class="list"><div class="row"><span class="dot"></span><span class="rt">{{ {"restarting": "Restarting. ", "off": "Switched off. "}.get(m.state, "") }}{{ (m.notes or ["Suspended"])[0] | capitalize }}.</span>
+{% endmacro %}{% macro overview_extras() %}{% if m.state in ["asleep", "restarting", "starting", "off"] %}<div class="list"><div class="row"><span class="dot"></span><span class="rt">{{ {"restarting": "Restarting. ", "starting": "Starting. ", "off": "Switched off. "}.get(m.state, "") }}{{ (m.notes or ["Suspended"])[0] | capitalize }}.</span>
 {% if (m.wake.can if m.wake else m.wol) %}<form class="ra" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="wake">
 <input type="hidden" name="host" value="{{ m.name }}"><button>Power on</button></form>{% endif %}</div></div>{% endif %}
 {% if m.phase == "applied" and m.output and "resolve" in m.output %}<div class="card"><p><span class="dot bad"></span>Its name
@@ -1240,7 +1240,7 @@ control node remembers that address.</span></p>
 <b>{{ age(m.facts.uptime) }}</b><span class="cap">since its last boot</span></div>{% endif %}
 {% for b in m.bars %}<div class="stat"><span class="lbl">{{ b.label }}</span><b class="{{ b.level }}">{{ b.pct }}<small> %</small></b>
 <span class="cap">{{ b.more }}</span></div>{% endfor %}</div>{% endif %}
-{% if m.state in ["asleep", "restarting", "off"] %}<div class="list"><div class="row"><span class="dot"></span><span class="rt">{{ {"restarting": "Restarting. ", "off": "Switched off. "}.get(m.state, "") }}{{ (m.notes or ["Suspended"])[0] | capitalize }}.</span>
+{% if m.state in ["asleep", "restarting", "starting", "off"] %}<div class="list"><div class="row"><span class="dot"></span><span class="rt">{{ {"restarting": "Restarting. ", "starting": "Starting. ", "off": "Switched off. "}.get(m.state, "") }}{{ (m.notes or ["Suspended"])[0] | capitalize }}.</span>
 {% if (m.wake.can if m.wake else m.wol) %}<form class="ra" method="post" action="/run">{{ tok }}<input type="hidden" name="action" value="wake">
 <input type="hidden" name="host" value="{{ m.name }}"><button>Power on</button></form>{% endif %}</div></div>{% endif %}
 {#- its problems as Kiwi Server's: one boxed list, a row each with its dot, what is wrong, what to do, and the buttons right -#}

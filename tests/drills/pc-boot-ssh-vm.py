@@ -13,6 +13,7 @@ Steps, in this order (each leaves the PC running):
   plain    without Boot SSH: the start with a cable and without one, port 2222 closed
   on       the switch on: images built, installed; the next start answers on port 2222 with the key of its report, the LUKS password sent once
            opens it, and its report says on; the same with a power cut before, without a cable, and away (the control page does not answer)
+  cable    the cable pulled right after the LUKS password was sent: the PC starts, and Unlock disk says that no report came
   refused  another host key at its address gets nothing; another client key, a shell, a forward, another command are refused; a wrong password
            leaves the prompt, at the screen and over SSH
   kernel   a kernel from the system's updates, and an image that the system itself builds anew, keep it

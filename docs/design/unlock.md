@@ -532,6 +532,9 @@ papaya      Unlocks lychee, quince and laptop                    [on] ⌄
   Clevis's own loop asks for both slots in turn. So with a phone connected, or when the LAN gets its address between the two, the public port may
   open the disk at home too. That start is no slower, and the port answers only as *Away from home* says (lab, Fedora 45, 31 December 2026).
   On Debian it gives Clevis 15 seconds on the cable. A local Tang server needs no default route on either IPv4 or IPv6.
+- **The running system gets its cards back without our addresses.** systemd ends Fedora's NetworkManager together with the loop. A card that kept its
+  address counted there as set up by somebody else: no DNS servers, and the person's own profile was not used (lab, Fedora 45, 2 January 2027).
+  A system whose root is on the network keeps its cards as they are.
 - **Every PC bound to a Tang server gets that part**, away from home or not: Fedora's boot system has no network of its own, so such a PC never
   opened by itself at home. It goes with the binding.
 - **Which computers are offered** under the switch: those whose SMBIOS chassis type is portable. Any other has *Away from home* on its own
